@@ -31,7 +31,7 @@ Open **[yaseen369.github.io/CleanCut](https://yaseen369.github.io/CleanCut/)** a
 ## How it works
 
 1. The browser decodes the video's sound to 16 kHz mono audio.
-2. A background worker reads the audio in overlapping parts. For every 0.08 seconds, the speech model says how likely each piece of a word is.
+2. A background worker evens out the loudness, so quiet speech next to loud parts is heard too, and reads the audio in overlapping parts. For every 0.08 seconds, the speech model says how likely each piece of a word is.
 3. The likeliest pieces become the transcript. The worker also checks how well every word on the profanity list fits the sound, so a swear word is found even where the transcript has another spelling. You can change the list on the page.
 4. During playback the page checks the current time against the matches and mutes the audio or plays a beep.
 5. Saving copies the picture into a new file and encodes the sound again with the matches covered.
@@ -53,12 +53,13 @@ docs/               The whole website (GitHub Pages serves this folder)
   index.html, styles.css, app.js
   matcher.js        Finds curse words in the transcript
   transcriber.js    Speech recognition worker
+  leveler.js        Makes quiet speech as loud as the rest
   features.js       Prepares the sound for the speech model
   spotter.js        Finds curse words in the sound
   exporter.js       Writes the clean video
   models/, vendor/  Bundled speech model and libraries
 serve.js            Small local web server
-tests/              matcher.test.js, spotter.test.mjs
+tests/              matcher.test.js, spotter.test.mjs, leveler.test.mjs
 ```
 
 ## Run it locally

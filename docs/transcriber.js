@@ -4,6 +4,7 @@
 // Sends "loading", "progress", "heard" (new words and hits), "done", "hits" (after a search) and "error".
 import * as ort from "./vendor/onnxruntime.js";
 import { BANDS, getFeatures } from "./features.js";
+import { levelLoudness } from "./leveler.js";
 import { Spotter } from "./spotter.js";
 
 const SAMPLE_RATE = 16000;
@@ -43,7 +44,8 @@ self.onmessage = async ({ data }) => {
   }
 };
 
-async function listen(audio) {
+async function listen(sound) {
+  const audio = levelLoudness(sound);
   const partLength = PART_SECONDS * SAMPLE_RATE;
   const overlap = OVERLAP_SECONDS * SAMPLE_RATE;
 

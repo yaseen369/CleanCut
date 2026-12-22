@@ -364,8 +364,13 @@ function renderWords() {
     previous = item;
   });
 
+  // Redrawing would drop the keyboard focus, so it goes back to the same word.
+  const focusedId = $("words").contains(document.activeElement) ? document.activeElement.dataset.id : undefined;
   $("words").replaceChildren(...paragraphs);
   refresh();
+  if (focusedId) {
+    $("words").querySelector(`[data-id="${focusedId}"]`)?.focus({ preventScroll: true });
+  }
 }
 
 // Brings everything on screen in line with the state.
