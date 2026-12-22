@@ -1,15 +1,13 @@
 const assert = require("assert");
 
-process.env.NODE_ENV = "test";
-
-const { findCurseHits } = require("../backend/server");
+const { findCurseHits } = require("../docs/matcher");
 
 const words = [
   { word: "Okay", start: 0, end: 0.3 },
   { word: "bullshit", start: 0.4, end: 0.9 },
   { word: "Game", start: 1, end: 1.2 },
   { word: "over", start: 1.2, end: 1.5 },
-  { word: "Shit", start: 1.6, end: 1.9 },
+  { word: "Shit,", start: 1.6, end: 1.9 },
   { word: "Can", start: 2, end: 2.1 },
   { word: "I", start: 2.1, end: 2.15 },
   { word: "fuck", start: 2.2, end: 2.45 },
@@ -46,5 +44,23 @@ assert.strictEqual(hits[0].start, 0.4);
 assert.strictEqual(hits[2].end, 2.7);
 assert.strictEqual(hits[4].start, 4);
 assert.strictEqual(hits[5].end, 5.45);
+
+// Words that speech recognition starred out itself.
+const starred = findCurseHits(
+  [
+    { word: "the", start: 0, end: 0.2 },
+    { word: "f", start: 0.2, end: 0.3 },
+    { word: "***", start: 0.3, end: 0.6 },
+    { word: "s***", start: 1, end: 1.4 },
+  ],
+  ["fuck"],
+);
+assert.deepStrictEqual(
+  starred.map(({ word, start, end }) => [word, start, end]),
+  [
+    ["f***", 0.2, 0.6],
+    ["s***", 1, 1.4],
+  ],
+);
 
 console.log("matcher ok");

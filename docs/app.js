@@ -30,6 +30,7 @@ const elements = {
   statusText: document.querySelector("#statusText"),
   toneSlider: document.querySelector("#toneSlider"),
   toneValue: document.querySelector("#toneValue"),
+  transcribeBar: document.querySelector("#transcribeProgress progress"),
   transcribeButton: document.querySelector("#transcribeButton"),
   transcribeProgress: document.querySelector("#transcribeProgress"),
   transcribeStatus: document.querySelector("#transcribeStatus"),
@@ -56,6 +57,7 @@ const state = {
   recorderDestination: null,
   renderFrameId: null,
   sourceNode: null,
+  transcriber: null,
   transcription: null,
   videoFile: null,
 };
@@ -475,40 +477,20 @@ async function transcribeVideo() {
 
   state.isTranscribing = true;
   elements.transcribeProgress.hidden = false;
-  elements.transcribeStatus.textContent = "Uploading video for transcription";
+  showTranscribeProgress("Reading the audio");
   elements.transcriptOutput.value = "";
   state.curseHits = [];
   renderCurseHits();
   updateControls();
   setStatus("Transcribing video", "recording");
 
-  const limitMessage = await checkUploadLimits();
-  if (limitMessage) {
-    setStatus("Video is over the limit", "idle");
-    elements.transcribeStatus.textContent = limitMessage;
-    state.isTranscribing = false;
-    updateControls();
-    return;
-  }
-
-  const formData = new FormData();
-  formData.append("video", state.videoFile, state.videoFile.name);
-  formData.append("curseWords", elements.curseWords.value);
-
   try {
-    const response = await fetch("/api/transcribe", {
-      method: "POST",
-      body: formData,
-    });
-    const result = await response.json().catch(() => null);
-
-    if (!response.ok) {
-      throw new Error(result?.error || "Transcription failed");
-    }
+    const audio = await readAudio(state.videoFile);
+    const result = await runTranscriber(audio);
 
     state.transcription = result;
-    state.curseHits = result.curseHits || [];
-    elements.transcriptOutput.value = result.text || "";
+    state.curseHits = findCurseHits(result.words, parseCurseWords(elements.curseWords.value));
+    elements.transcriptOutput.value = result.text;
     renderCurseHits();
 
     if (state.curseHits.length) {
@@ -518,34 +500,77 @@ async function transcribeVideo() {
 
     const hitCount = state.curseHits.length;
     setStatus(`${hitCount} curse word time${hitCount === 1 ? "" : "s"} found`, "ready");
-    elements.transcribeStatus.textContent = "Transcription complete";
+    showTranscribeProgress("Transcription complete", 1);
   } catch (error) {
+    console.error(error);
     setStatus("Transcription failed", "idle");
-    elements.transcribeStatus.textContent = error.message;
+    showTranscribeProgress(error.message, 0);
   } finally {
     state.isTranscribing = false;
     updateControls();
   }
 }
 
-// Checks the server's limits first, so visitors don't wait for an upload that will be refused.
-async function checkUploadLimits() {
+// Without a fraction the bar shows that work is going on, but not how much is left.
+function showTranscribeProgress(message, fraction) {
+  elements.transcribeStatus.textContent = message;
+  if (fraction === undefined) {
+    elements.transcribeBar.removeAttribute("value");
+  } else {
+    elements.transcribeBar.value = fraction;
+  }
+}
+
+// Decodes the video's sound to the mono 16 kHz samples that the speech model expects.
+async function readAudio(file) {
+  const context = new OfflineAudioContext(1, 1, 16000);
+  let decoded;
   try {
-    const response = await fetch("/api/health");
-    const { maxUploadBytes, maxVideoSeconds } = await response.json();
-
-    if (maxUploadBytes && state.videoFile.size > maxUploadBytes) {
-      return `Videos can be up to ${Math.floor(maxUploadBytes / 1024 / 1024)} MB.`;
-    }
-
-    if (maxVideoSeconds && elements.video.duration > maxVideoSeconds + 1) {
-      return `Videos can be up to ${maxVideoSeconds} seconds long.`;
-    }
+    decoded = await context.decodeAudioData(await file.arrayBuffer());
   } catch {
-    // The server checks the limits again after the upload.
+    throw new Error("No readable audio was found in this video. Try an MP4 or WebM file with sound.");
   }
 
-  return "";
+  const mono = new Float32Array(decoded.length);
+  for (let channel = 0; channel < decoded.numberOfChannels; channel += 1) {
+    const samples = decoded.getChannelData(channel);
+    for (let index = 0; index < mono.length; index += 1) {
+      mono[index] += samples[index] / decoded.numberOfChannels;
+    }
+  }
+
+  return mono;
+}
+
+function runTranscriber(audio) {
+  state.transcriber ||= new Worker("transcriber.js", { type: "module" });
+  const worker = state.transcriber;
+
+  return new Promise((resolve, reject) => {
+    const fail = (message) => {
+      worker.terminate();
+      state.transcriber = null;
+      reject(new Error(message));
+    };
+
+    worker.onerror = () => fail("Speech recognition could not start. Try a current version of Chrome, Edge or Firefox.");
+    worker.onmessage = ({ data }) => {
+      if (data.type === "loading") {
+        showTranscribeProgress(
+          `Loading speech recognition, ${Math.round(data.fraction * 100)}% (first time only)`,
+          data.fraction,
+        );
+      } else if (data.type === "progress") {
+        showTranscribeProgress(`Transcribing, ${Math.round(data.fraction * 100)}%`, data.fraction);
+      } else if (data.type === "result") {
+        resolve(data);
+      } else if (data.type === "error") {
+        fail(`Speech recognition failed. ${data.message}`);
+      }
+    };
+
+    worker.postMessage(audio, [audio.buffer]);
+  });
 }
 
 function renderCurseHits() {
@@ -604,8 +629,9 @@ function replaceRangesWithCurseHits() {
 
   const duration = getVideoDuration();
   state.ranges = state.curseHits.map((hit) => {
-    const start = clamp(hit.start - 0.05, 0, duration || Number.MAX_SAFE_INTEGER);
-    const end = clamp(hit.end + 0.08, start + 0.05, duration || hit.end + 0.08);
+    // Word times are not exact, so cover a little extra on both sides.
+    const start = clamp(hit.start - 0.15, 0, duration || Number.MAX_SAFE_INTEGER);
+    const end = clamp(hit.end + 0.15, start + 0.05, duration || hit.end + 0.15);
     return {
       id: createId(),
       start,

@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>CleanCut Video Censor</title>
     <link rel="stylesheet" href="styles.css" />
-    <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js" defer></script>
+    <script src="vendor/lucide.min.js" defer></script>
+    <script src="matcher.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body>
@@ -155,14 +156,14 @@
                 <h2>Full transcript</h2>
               </div>
             </div>
-            <p class="panel-note">Transcribe the uploaded video, then automatically list each matched curse word with its exact word timestamp.</p>
+            <p class="panel-note">Transcribe the uploaded video, then automatically list each matched curse word with its exact word timestamp. Your video never leaves this device. English speech only.</p>
             <button class="button primary full" id="transcribeButton" type="button" disabled>
               <i data-lucide="captions"></i>
               Transcribe video
             </button>
             <div class="progress-wrap" id="transcribeProgress" hidden>
               <progress></progress>
-              <span id="transcribeStatus">Uploading video for transcription</span>
+              <span id="transcribeStatus">Reading the audio</span>
             </div>
             <label class="text-field">
               <span>Transcript text</span>

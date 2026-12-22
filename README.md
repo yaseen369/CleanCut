@@ -1,89 +1,72 @@
 # CleanCut: AI Video Profanity Censor
 
-CleanCut is a web app that finds swear words in a video and mutes or bleeps them. You upload a video, the server transcribes it with OpenAI Whisper, and the app marks every detected word with its exact timestamps. You can then preview the censored version and export it.
+CleanCut is a web app that finds swear words in a video and mutes or bleeps them. It transcribes the video, marks every detected word with its timestamps, and lets you preview and export the censored version.
+
+Everything runs inside the browser. There is no server, account or API key, and the video never leaves your device.
 
 Built during software development training at the Near East University IT Center (July–August 2026).
 
 ## Features
 
-- Upload a video and get a full transcript from Whisper (`openai/whisper-large-v3` via the Hugging Face Inference API)
+- Transcribe English speech in a video with a small speech recognition model (Whisper base) that ships with the site
 - Detect profanity with word-level start and end times, including multi-word phrases and disguised spellings that swap letters for symbols
 - Preview the original or the censored video, with each word muted or replaced by a beep
+- Add, adjust or remove censored ranges by hand
 - Export the censored video as a WebM file
-- Keep the API key on the server, never in browser code
 
 ## Tech stack
 
 | Part | Technology |
 | --- | --- |
-| Frontend | HTML, CSS, JavaScript, Web Audio API, Canvas API, MediaRecorder API |
-| Backend | Node.js, Express, Multer |
-| Audio | ffmpeg (`ffmpeg-static`) |
-| Speech-to-text | Hugging Face Inference API, Whisper large-v3 |
+| App | HTML, CSS, JavaScript |
+| Speech to text | Whisper base (English), run with Transformers.js and ONNX Runtime in a Web Worker (WebAssembly) |
+| Audio and export | Web Audio API, Canvas API, MediaRecorder API |
 
 ## How it works
 
-1. The browser keeps the video for preview and sends a copy to `POST /api/transcribe`.
-2. The server extracts the audio with ffmpeg, splits it into chunks and sends each chunk to Whisper for timestamped transcription.
-3. The transcript is checked against a profanity list. The server returns the transcript and every match with its start and end seconds.
-4. During playback the browser checks the current time against those ranges and mutes the audio or plays a generated beep.
+1. The browser decodes the video's sound to 16 kHz mono audio.
+2. A background worker cuts the audio at quiet moments into pieces of up to 28 seconds, skips silence, and runs Whisper on each piece to get timestamped words.
+3. The words are checked against the profanity list, which you can edit on the page.
+4. During playback the page checks the current time against the matches and mutes the audio or plays a beep.
 5. Export records the edited playback in real time and saves it as WebM.
+
+The first transcription loads about 90 MB (the speech engine and model). The browser then keeps the model for next time.
+
+## Limits
+
+- English speech only.
+- Whisper base is a small model, so it can miss or mishear words, especially with music, noise or strong accents. Check the result before you publish a video.
+- Speed depends on the device. Very large videos may not fit in the browser's memory.
 
 ## Project structure
 
 ```
-frontend/   index.html, styles.css, app.js   (browser UI and playback logic)
-backend/    server.js, limits.js              (Express server, ffmpeg, Whisper calls, matching, usage limits)
-tests/      matcher.test.js, limits.test.js   (profanity matcher and usage limit tests)
-render.yaml                                   (Render hosting setup)
+docs/               The whole website (GitHub Pages serves this folder)
+  index.html, styles.css, app.js
+  matcher.js        Finds curse words in the transcript
+  transcriber.js    Speech recognition worker
+  models/, vendor/  Bundled speech model and libraries
+serve.js            Small local web server
+tests/              matcher.test.js
 ```
 
 ## Run it locally
 
-Requirements: Node.js 20+ and a Hugging Face access token.
+You only need Node.js 18+. There is nothing to install.
 
 ```bash
-npm install
-cp .env.example .env      # then put your token in .env
-npm start                 # opens http://localhost:3000
-```
-
-`.env` settings:
-
-```env
-HUGGINGFACE_API_KEY=hf_your_hugging_face_token_here
-HUGGINGFACE_MODEL=openai/whisper-large-v3
-PORT=3000
+npm start           # then open http://localhost:3000
 ```
 
 ## Deploy it
 
-CleanCut needs a host that runs Node.js, because ffmpeg and the API key live on the server. Static hosts such as GitHub Pages cannot run it. `render.yaml` sets it up on [Render](https://render.com):
-
-1. In Render, choose **New > Blueprint** and connect this repository.
-2. Enter your Hugging Face token when Render asks for `HUGGINGFACE_API_KEY`. Never commit it.
-3. Deploy, then open the URL Render gives you.
-
-On other Node hosts, build with `npm ci`, start with `npm start`, and set `NODE_ENV=production` and `HUGGINGFACE_API_KEY`.
-
-With `NODE_ENV=production` these limits apply. Change them with environment variables:
-
-| Variable | Default | Limits |
-| --- | --- | --- |
-| `MAX_UPLOAD_BYTES` | 104857600 (100 MB) | Upload size |
-| `MAX_VIDEO_SECONDS` | 180 | Video length |
-| `MAX_CONCURRENT_JOBS` | 1 | Videos processed at once |
-| `REQUESTS_PER_HOUR` | 5 | Attempts per visitor per hour |
-| `DAILY_AUDIO_SECONDS` | 1800 (30 min) | Audio transcribed per day, all visitors together |
-| `TRUST_PROXY_HOPS` | 0 (`render.yaml` sets 1) | Proxies in front of the app, used to find the visitor's IP |
-
-The counters are kept in memory and reset when the server restarts, including when a free host puts it to sleep. Set a spending limit on your Hugging Face account as well.
+The `docs` folder is a static site, so any static host works. On GitHub Pages: **Settings > Pages > Deploy from a branch**, then choose `main` and `/docs`.
 
 ## Tests
 
 ```bash
-npm test                  # profanity matcher and usage limits
-npm run check             # syntax check for server and frontend code
+npm test            # profanity matcher: phrases and disguised spellings
+npm run check       # syntax check
 ```
 
 ## Author
