@@ -1,3 +1,15 @@
+// The words covered by default. People can change the list on the page.
+const DEFAULT_CURSE_WORDS = [
+  "fuck, fucks, fucked, fucking, fuckin, fuckin', fucker, fuckers, fck, f*ck, f**k, f-ing, fuck off",
+  "fuck-off, fuck it, fuck this, fuck that, shit, shits, shitty, shitting, sh*t, bullshit, bull shit",
+  "bull-shit, bullshitting, damn, damned, dammit, damn it, damnit, goddamn, god damn, god-damn",
+  "goddamned, god damned, goddammit, god dammit, goddamnit, god damnit, bitch, bitches, bitching",
+  "b!tch, ass, asses, asshole, ass hole, assholes, ass holes, a$$hole, dumbass, dumb ass, bastard",
+  "bastards, crap, dick, dicks, dickhead, dick head, piss, pissed, pissing, prick, pricks, slut",
+  "sluts, whore, whores, cunt, cunts, motherfucker, mother fucker, motherfucking, mother fucking, mf",
+  "cock, cocks, pussy, pussies, twat, twats, arse, arsehole, arse hole, wanker, bollocks, hell",
+].join(", ");
+
 // Finds curse words in a list of timestamped words. Used by app.js and by the tests.
 
 function findCurseHits(words, curseWords) {
@@ -187,5 +199,5 @@ function roundSeconds(value) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { findCurseHits, parseCurseWords };
+  module.exports = { DEFAULT_CURSE_WORDS, findCurseHits, normalizeWord, parseCurseWords };
 }

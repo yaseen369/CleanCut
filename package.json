@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node serve.js",
-    "check": "node --check serve.js && node --check docs/app.js && node --check docs/matcher.js",
+    "check": "node --check serve.js && node --check docs/app.js && node --check docs/exporter.js && node --check docs/matcher.js",
     "test": "node tests/matcher.test.js"
   }
 }

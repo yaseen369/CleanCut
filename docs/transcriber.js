@@ -22,7 +22,8 @@ let recognizer;
 self.onmessage = async ({ data: audio }) => {
   try {
     recognizer ||= await loadRecognizer();
-    self.postMessage({ type: "result", ...(await transcribe(audio)) });
+    await transcribe(audio);
+    self.postMessage({ type: "done" });
   } catch (error) {
     console.error(error);
     self.postMessage({ type: "error", message: error?.message || String(error) });
@@ -52,7 +53,6 @@ function loadRecognizer() {
 }
 
 async function transcribe(audio) {
-  const words = [];
   let start = 0;
 
   while (start < audio.length) {
@@ -64,18 +64,18 @@ async function transcribe(audio) {
     if (loudestWindow(segment) > SILENCE_LEVEL) {
       const offset = start / SAMPLE_RATE - TIMESTAMP_LAG;
       const limit = end / SAMPLE_RATE;
+      const words = [];
       const { chunks = [] } = await recognizer(segment, { return_timestamps: "word" });
       for (const { text, timestamp } of chunks) {
         const from = Math.min(Math.max(0, offset + (timestamp[0] ?? 0)), limit);
         const to = Math.min(offset + (timestamp[1] ?? timestamp[0] + 0.5), limit);
         words.push({ word: text.trim(), start: from, end: Math.max(from, to) });
       }
+      self.postMessage({ type: "words", words });
     }
 
     start = end;
   }
-
-  return { words, text: words.map((item) => item.word).join(" ") };
 }
 
 // Whisper hears at most 30 seconds at a time. Cut at the quietest moment so words stay whole.

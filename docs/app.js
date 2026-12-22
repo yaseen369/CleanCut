@@ -1,523 +1,124 @@
-const elements = {
-  addHitsButton: document.querySelector("#addHitsButton"),
-  addRangeButton: document.querySelector("#addRangeButton"),
-  beepMode: document.querySelector("#beepMode"),
-  browseButton: document.querySelector("#browseButton"),
-  censoredPreview: document.querySelector("#censoredPreview"),
-  currentTime: document.querySelector("#currentTime"),
-  curseHitEmpty: document.querySelector("#curseHitEmpty"),
-  curseHitList: document.querySelector("#curseHitList"),
-  curseWords: document.querySelector("#curseWords"),
-  downloadLink: document.querySelector("#downloadLink"),
-  dropZone: document.querySelector("#dropZone"),
-  duration: document.querySelector("#duration"),
-  exportButton: document.querySelector("#exportButton"),
-  exportProgress: document.querySelector("#exportProgress"),
-  exportStatus: document.querySelector("#exportStatus"),
-  forwardButton: document.querySelector("#forwardButton"),
-  markButton: document.querySelector("#markButton"),
-  muteMode: document.querySelector("#muteMode"),
-  originalPreview: document.querySelector("#originalPreview"),
-  parseTranscriptButton: document.querySelector("#parseTranscriptButton"),
-  playButton: document.querySelector("#playButton"),
-  progressWrap: document.querySelector("#progressWrap"),
-  rangeEmpty: document.querySelector("#rangeEmpty"),
-  rangeList: document.querySelector("#rangeList"),
-  recordingCanvas: document.querySelector("#recordingCanvas"),
-  rewindButton: document.querySelector("#rewindButton"),
-  sampleTranscriptButton: document.querySelector("#sampleTranscriptButton"),
-  statusPill: document.querySelector("#statusPill"),
-  statusText: document.querySelector("#statusText"),
-  toneSlider: document.querySelector("#toneSlider"),
-  toneValue: document.querySelector("#toneValue"),
-  transcribeBar: document.querySelector("#transcribeProgress progress"),
-  transcribeButton: document.querySelector("#transcribeButton"),
-  transcribeProgress: document.querySelector("#transcribeProgress"),
-  transcribeStatus: document.querySelector("#transcribeStatus"),
-  transcriptInput: document.querySelector("#transcriptInput"),
-  transcriptOutput: document.querySelector("#transcriptOutput"),
-  video: document.querySelector("#video"),
-  videoEmpty: document.querySelector("#videoEmpty"),
-  videoInput: document.querySelector("#videoInput"),
-};
+const BEEP = { frequency: 980, level: 0.15 };
+// Word times are not exact, so each censored word covers a little extra on both sides.
+const PADDING = 0.15;
+const NUDGE = 0.05;
+const MARK_LENGTH = 0.8;
+const PARAGRAPH_PAUSE = 1.2;
+const PARAGRAPH_WORDS = 60;
+
+const $ = (id) => document.getElementById(id);
+const video = $("video");
 
 const state = {
-  audioContext: null,
-  beepGain: null,
-  beepOscillator: null,
-  curseHits: [],
-  currentObjectUrl: null,
-  exportUrl: null,
-  isRecording: false,
-  isTranscribing: false,
-  mode: "mute",
-  outputGain: null,
-  previewMode: "censored",
+  file: null,
+  fileUrl: "",
+  // Everything that can be censored: transcript words, and moments marked by hand (isMark).
+  // Each has: id, word, start, end, isAuto, choice (true, false or null for "follow the word list").
+  items: [],
   ranges: [],
-  recorderDestination: null,
-  renderFrameId: null,
-  sourceNode: null,
-  transcriber: null,
-  transcription: null,
-  videoFile: null,
+  selectedId: null,
+  nextId: 1,
+  // What is heard while playing: "mute", "beep" or "original". Saving uses the last of the first two.
+  cover: "beep",
+  saveCover: "beep",
+  curseWords: readSetting("curseWords") || DEFAULT_CURSE_WORDS,
+  worker: null,
+  job: 0,
+  isListening: false,
+  save: null,
+  stopAt: null,
+  audio: null,
+  scrolledAt: 0,
 };
 
-function initialize() {
-  bindEvents();
-  updateControls();
-  updateTimeDisplay();
-  renderRanges();
-  renderCurseHits();
-  monitorPlayback();
-  refreshIcons();
-}
+// ---------- Opening a video ----------
 
-function bindEvents() {
-  elements.browseButton.addEventListener("click", () => elements.videoInput.click());
-  elements.videoInput.addEventListener("change", (event) => {
-    const [file] = event.target.files;
-    if (file) {
-      loadVideo(file);
-    }
-  });
-
-  ["dragenter", "dragover"].forEach((eventName) => {
-    elements.dropZone.addEventListener(eventName, (event) => {
-      event.preventDefault();
-      elements.dropZone.classList.add("dragging");
-    });
-  });
-
-  ["dragleave", "drop"].forEach((eventName) => {
-    elements.dropZone.addEventListener(eventName, (event) => {
-      event.preventDefault();
-      elements.dropZone.classList.remove("dragging");
-    });
-  });
-
-  elements.dropZone.addEventListener("drop", (event) => {
-    const [file] = [...event.dataTransfer.files].filter((item) => item.type.startsWith("video/"));
-    if (file) {
-      loadVideo(file);
-    } else {
-      setStatus("Drop a video file", "idle");
-    }
-  });
-
-  elements.video.addEventListener("loadedmetadata", () => {
-    elements.videoEmpty.classList.add("hidden");
-    setStatus("Video ready", "ready");
-    updateControls();
-    updateTimeDisplay();
-  });
-
-  elements.video.addEventListener("timeupdate", updateTimeDisplay);
-  elements.video.addEventListener("play", () => {
-    ensureAudioGraph();
-    setPlayIcon("pause");
-  });
-  elements.video.addEventListener("pause", () => setPlayIcon("play"));
-  elements.video.addEventListener("ended", () => setPlayIcon("play"));
-
-  elements.playButton.addEventListener("click", async () => {
-    await ensureAudioGraph();
-    if (elements.video.paused) {
-      await elements.video.play();
-    } else {
-      elements.video.pause();
-    }
-  });
-
-  elements.rewindButton.addEventListener("click", () => seekBy(-5));
-  elements.forwardButton.addEventListener("click", () => seekBy(5));
-  elements.markButton.addEventListener("click", () => addRangeAroundPlayhead());
-  elements.addRangeButton.addEventListener("click", () => addRangeAroundPlayhead());
-
-  elements.originalPreview.addEventListener("click", () => setPreviewMode("original"));
-  elements.censoredPreview.addEventListener("click", () => setPreviewMode("censored"));
-  elements.muteMode.addEventListener("click", () => setMode("mute"));
-  elements.beepMode.addEventListener("click", () => setMode("beep"));
-
-  elements.toneSlider.addEventListener("input", () => {
-    elements.toneValue.textContent = `${elements.toneSlider.value} Hz`;
-    if (state.beepOscillator) {
-      state.beepOscillator.frequency.setTargetAtTime(
-        Number(elements.toneSlider.value),
-        state.audioContext.currentTime,
-        0.01,
-      );
-    }
-  });
-
-  elements.rangeList.addEventListener("change", handleRangeFieldChange);
-  elements.rangeList.addEventListener("input", handleRangeLabelInput);
-  elements.rangeList.addEventListener("click", handleRangeClick);
-
-  elements.curseHitList.addEventListener("click", handleCurseHitClick);
-  elements.addHitsButton.addEventListener("click", replaceRangesWithCurseHits);
-
-  elements.parseTranscriptButton.addEventListener("click", parseTranscript);
-  elements.sampleTranscriptButton.addEventListener("click", insertSampleTranscript);
-  elements.transcribeButton.addEventListener("click", transcribeVideo);
-  elements.exportButton.addEventListener("click", exportCensoredVideo);
-}
-
-function loadVideo(file) {
-  if (state.currentObjectUrl) {
-    URL.revokeObjectURL(state.currentObjectUrl);
-  }
-
-  state.videoFile = file;
-  state.currentObjectUrl = URL.createObjectURL(file);
-  state.ranges = [];
-  state.curseHits = [];
-  state.transcription = null;
-
-  elements.video.src = state.currentObjectUrl;
-  elements.video.load();
-  elements.downloadLink.hidden = true;
-  elements.progressWrap.hidden = true;
-  elements.transcribeProgress.hidden = true;
-  elements.transcriptOutput.value = "";
-
-  renderRanges();
-  renderCurseHits();
-  setStatus("Loading video", "idle");
-  updateControls();
-}
-
-async function ensureAudioGraph() {
-  if (!state.audioContext) {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    state.audioContext = new AudioContextClass();
-    state.sourceNode = state.audioContext.createMediaElementSource(elements.video);
-    state.outputGain = state.audioContext.createGain();
-    state.beepGain = state.audioContext.createGain();
-    state.beepOscillator = state.audioContext.createOscillator();
-    state.recorderDestination = state.audioContext.createMediaStreamDestination();
-
-    state.outputGain.gain.value = 1;
-    state.beepGain.gain.value = 0;
-    state.beepOscillator.type = "sine";
-    state.beepOscillator.frequency.value = Number(elements.toneSlider.value);
-
-    state.sourceNode.connect(state.outputGain);
-    state.outputGain.connect(state.audioContext.destination);
-    state.outputGain.connect(state.recorderDestination);
-
-    state.beepOscillator.connect(state.beepGain);
-    state.beepGain.connect(state.audioContext.destination);
-    state.beepGain.connect(state.recorderDestination);
-    state.beepOscillator.start();
-  }
-
-  if (state.audioContext.state === "suspended") {
-    await state.audioContext.resume();
-  }
-}
-
-function monitorPlayback() {
-  updateCensorAudio();
-  updateActiveRangeRows();
-  updateActiveHitRows();
-  requestAnimationFrame(monitorPlayback);
-}
-
-function updateCensorAudio() {
-  if (!state.audioContext || !state.outputGain || !state.beepGain) {
+function openFile(file) {
+  if (!file || state.save) {
     return;
   }
 
-  const now = state.audioContext.currentTime;
-  const activeRange = getActiveRange();
-  const shouldCensor = Boolean(activeRange && (state.previewMode === "censored" || state.isRecording));
-  const beepLevel = shouldCensor && state.mode === "beep" ? 0.075 : 0;
-  const sourceLevel = shouldCensor ? 0 : 1;
-
-  state.outputGain.gain.cancelScheduledValues(now);
-  state.beepGain.gain.cancelScheduledValues(now);
-  state.outputGain.gain.setTargetAtTime(sourceLevel, now, 0.012);
-  state.beepGain.gain.setTargetAtTime(beepLevel, now, 0.012);
-}
-
-function getActiveRange() {
-  const time = elements.video.currentTime || 0;
-  return state.ranges.find((range) => time >= range.start && time <= range.end);
-}
-
-function setPreviewMode(mode) {
-  state.previewMode = mode;
-  elements.originalPreview.classList.toggle("active", mode === "original");
-  elements.censoredPreview.classList.toggle("active", mode === "censored");
-  elements.originalPreview.setAttribute("aria-checked", String(mode === "original"));
-  elements.censoredPreview.setAttribute("aria-checked", String(mode === "censored"));
-  updateCensorAudio();
-}
-
-function setMode(mode) {
-  state.mode = mode;
-  elements.muteMode.classList.toggle("active", mode === "mute");
-  elements.beepMode.classList.toggle("active", mode === "beep");
-  elements.muteMode.setAttribute("aria-checked", String(mode === "mute"));
-  elements.beepMode.setAttribute("aria-checked", String(mode === "beep"));
-  updateCensorAudio();
-}
-
-function addRangeAroundPlayhead() {
-  const center = elements.video.currentTime || 0;
-  addRange({
-    start: center - 0.25,
-    end: center + 0.65,
-    label: "marked",
-  });
-}
-
-function addRange(range) {
-  const duration = getVideoDuration();
-  const start = clamp(Number(range.start) || 0, 0, duration || Number.MAX_SAFE_INTEGER);
-  const fallbackEnd = start + 0.75;
-  const end = clamp(Number(range.end) || fallbackEnd, start + 0.05, duration || start + 60);
-
-  state.ranges.push({
-    id: createId(),
-    start,
-    end,
-    label: range.label || "word",
-  });
-  sortRanges();
-  renderRanges();
-  setStatus(`${state.ranges.length} censor range${state.ranges.length === 1 ? "" : "s"}`, "ready");
-}
-
-function renderRanges() {
-  elements.rangeList.textContent = "";
-  elements.rangeEmpty.classList.toggle("hidden", state.ranges.length > 0);
-
-  state.ranges.forEach((range, index) => {
-    const row = document.createElement("article");
-    row.className = "range-row";
-    row.dataset.id = range.id;
-    row.setAttribute("aria-label", `Censor range ${index + 1}`);
-
-    row.append(
-      createRangeInput("Start", "start", formatInputTime(range.start)),
-      createRangeInput("End", "end", formatInputTime(range.end)),
-      createRangeInput("Word", "label", range.label),
-      createRemoveButton(range.id),
-    );
-
-    elements.rangeList.append(row);
-  });
-
-  updateActiveRangeRows();
-  refreshIcons();
-}
-
-function createRangeInput(labelText, field, value) {
-  const label = document.createElement("label");
-  const span = document.createElement("span");
-  const input = document.createElement("input");
-
-  span.textContent = labelText;
-  input.value = value;
-  input.dataset.field = field;
-  input.autocomplete = "off";
-
-  if (field !== "label") {
-    input.inputMode = "decimal";
-    input.placeholder = "00:00.000";
-  }
-
-  label.append(span, input);
-  return label;
-}
-
-function createRemoveButton(id) {
-  const button = document.createElement("button");
-  button.className = "icon-button";
-  button.type = "button";
-  button.title = "Remove range";
-  button.dataset.action = "remove";
-  button.dataset.id = id;
-  button.innerHTML = '<i data-lucide="trash-2"></i>';
-  return button;
-}
-
-function handleRangeFieldChange(event) {
-  const input = event.target;
-  const field = input.dataset.field;
-  if (!field || field === "label") {
+  if (!file.type.startsWith("video/") && !/\.(mp4|m4v|mov|webm|mkv)$/i.test(file.name)) {
+    showOpenError("That file isn't a video. Try an MP4, MOV or WebM file.");
     return;
   }
 
-  const range = findRangeForElement(input);
-  if (!range) {
-    return;
-  }
+  stopListening();
+  URL.revokeObjectURL(state.fileUrl);
+  state.file = file;
+  state.fileUrl = URL.createObjectURL(file);
+  state.items = [];
+  state.selectedId = null;
+  state.stopAt = null;
 
-  const nextValue = parseTime(input.value);
-  if (!Number.isFinite(nextValue)) {
-    input.value = formatInputTime(range[field]);
-    setStatus("Use times like 00:12.300", "idle");
-    return;
-  }
-
-  range[field] = nextValue;
-  if (range.end <= range.start) {
-    range.end = range.start + 0.1;
-  }
-
-  const duration = getVideoDuration();
-  if (duration) {
-    range.start = clamp(range.start, 0, duration);
-    range.end = clamp(range.end, range.start + 0.05, duration);
-  }
-
-  sortRanges();
-  renderRanges();
+  $("startError").textContent = "";
+  $("fileName").textContent = file.name;
+  document.body.dataset.view = "editor";
+  video.src = state.fileUrl;
+  renderWords();
+  listen(file);
 }
 
-function handleRangeLabelInput(event) {
-  const input = event.target;
-  if (input.dataset.field !== "label") {
-    return;
-  }
-
-  const range = findRangeForElement(input);
-  if (range) {
-    range.label = input.value.trim() || "word";
+function showOpenError(message) {
+  if (document.body.dataset.view === "start") {
+    $("startError").textContent = message;
+  } else {
+    showToast(message);
   }
 }
 
-function handleRangeClick(event) {
-  const removeButton = event.target.closest("[data-action='remove']");
-  if (removeButton) {
-    state.ranges = state.ranges.filter((range) => range.id !== removeButton.dataset.id);
-    renderRanges();
-    setStatus(`${state.ranges.length} censor range${state.ranges.length === 1 ? "" : "s"}`, "ready");
-    return;
-  }
+// ---------- Finding the words ----------
 
-  const row = event.target.closest(".range-row");
-  if (row && !event.target.matches("input, button")) {
-    const range = state.ranges.find((item) => item.id === row.dataset.id);
-    if (range) {
-      elements.video.currentTime = range.start;
-    }
-  }
-}
+async function listen(file) {
+  const job = state.job;
+  state.isListening = true;
+  showProgress("Reading the sound");
+  refresh();
 
-function findRangeForElement(element) {
-  const row = element.closest(".range-row");
-  return row ? state.ranges.find((range) => range.id === row.dataset.id) : null;
-}
-
-function parseTranscript() {
-  const words = getCurseWords();
-  const transcript = elements.transcriptInput.value.trim();
-
-  if (!words.length) {
-    setStatus("Add words to censor", "idle");
-    return;
-  }
-
-  if (!transcript) {
-    setStatus("Paste a timestamped transcript", "idle");
-    return;
-  }
-
-  const wordPattern = new RegExp(`\\b(${words.map(escapeRegExp).join("|")})\\b`, "gi");
-  const timeToken = String.raw`(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[\.,]\d+)?|\d+(?:[\.,]\d+)?`;
-  const rangePattern = new RegExp(`(${timeToken})\\s*(?:-->|-|to)\\s*(${timeToken})`, "i");
-  const nextRanges = [];
-
-  transcript.split(/\r?\n/).forEach((line) => {
-    const rangeMatch = line.match(rangePattern);
-    if (!rangeMatch) {
+  try {
+    const audio = await readAudio(file);
+    if (job !== state.job) {
       return;
     }
 
-    const start = parseTime(rangeMatch[1]);
-    const end = parseTime(rangeMatch[2]);
-    const textAfterTime = line.slice(rangeMatch.index + rangeMatch[0].length);
-    wordPattern.lastIndex = 0;
-    const matches = [...textAfterTime.matchAll(wordPattern)].map((match) => match[1].toLowerCase());
-
-    if (Number.isFinite(start) && Number.isFinite(end) && end > start && matches.length) {
-      nextRanges.push({
-        start: Math.max(0, start - 0.04),
-        end: end + 0.04,
-        label: [...new Set(matches)].join(", "),
-      });
+    await runTranscriber(audio, job);
+    if (job === state.job) {
+      finishListening(state.items.some((item) => !item.isMark) ? "" : "No speech was found in this video.");
     }
-  });
-
-  if (!nextRanges.length) {
-    setStatus("No timestamped curse words found", "idle");
-    return;
-  }
-
-  nextRanges.forEach(addRange);
-  setStatus(`Added ${nextRanges.length} range${nextRanges.length === 1 ? "" : "s"}`, "ready");
-}
-
-function insertSampleTranscript() {
-  elements.transcriptInput.value = [
-    "00:04.500 - 00:05.100 regular sentence",
-    "00:08.200 - 00:08.640 damn",
-    "00:14.000 --> 00:14.450 shit",
-    "00:21.750 - 00:22.300 clean word",
-  ].join("\n");
-}
-
-async function transcribeVideo() {
-  if (!hasVideo() || state.isTranscribing) {
-    return;
-  }
-
-  state.isTranscribing = true;
-  elements.transcribeProgress.hidden = false;
-  showTranscribeProgress("Reading the audio");
-  elements.transcriptOutput.value = "";
-  state.curseHits = [];
-  renderCurseHits();
-  updateControls();
-  setStatus("Transcribing video", "recording");
-
-  try {
-    const audio = await readAudio(state.videoFile);
-    const result = await runTranscriber(audio);
-
-    state.transcription = result;
-    state.curseHits = findCurseHits(result.words, parseCurseWords(elements.curseWords.value));
-    elements.transcriptOutput.value = result.text;
-    renderCurseHits();
-
-    if (state.curseHits.length) {
-      replaceRangesWithCurseHits();
-      setPreviewMode("censored");
-    }
-
-    const hitCount = state.curseHits.length;
-    setStatus(`${hitCount} curse word time${hitCount === 1 ? "" : "s"} found`, "ready");
-    showTranscribeProgress("Transcription complete", 1);
   } catch (error) {
-    console.error(error);
-    setStatus("Transcription failed", "idle");
-    showTranscribeProgress(error.message, 0);
-  } finally {
-    state.isTranscribing = false;
-    updateControls();
+    if (job === state.job) {
+      console.error(error);
+      finishListening(error.message);
+    }
+  }
+}
+
+function finishListening(message) {
+  state.isListening = false;
+  $("progress").hidden = !message;
+  $("progressBar").hidden = true;
+  $("progressText").textContent = message;
+  refresh();
+}
+
+function stopListening() {
+  state.job += 1;
+  if (state.isListening) {
+    state.worker?.terminate();
+    state.worker = null;
+    state.isListening = false;
   }
 }
 
 // Without a fraction the bar shows that work is going on, but not how much is left.
-function showTranscribeProgress(message, fraction) {
-  elements.transcribeStatus.textContent = message;
+function showProgress(message, fraction) {
+  $("progress").hidden = false;
+  $("progressBar").hidden = false;
+  $("progressText").textContent = message;
   if (fraction === undefined) {
-    elements.transcribeBar.removeAttribute("value");
+    $("progressBar").removeAttribute("value");
   } else {
-    elements.transcribeBar.value = fraction;
+    $("progressBar").value = fraction;
   }
 }
 
@@ -528,7 +129,7 @@ async function readAudio(file) {
   try {
     decoded = await context.decodeAudioData(await file.arrayBuffer());
   } catch {
-    throw new Error("No readable audio was found in this video. Try an MP4 or WebM file with sound.");
+    throw new Error("No sound could be read from this video. Try an MP4 or WebM file with sound.");
   }
 
   const mono = new Float32Array(decoded.length);
@@ -542,30 +143,35 @@ async function readAudio(file) {
   return mono;
 }
 
-function runTranscriber(audio) {
-  state.transcriber ||= new Worker("transcriber.js", { type: "module" });
-  const worker = state.transcriber;
+function runTranscriber(audio, job) {
+  state.worker ||= new Worker("transcriber.js", { type: "module" });
+  const worker = state.worker;
 
   return new Promise((resolve, reject) => {
     const fail = (message) => {
       worker.terminate();
-      state.transcriber = null;
+      if (state.worker === worker) {
+        state.worker = null;
+      }
       reject(new Error(message));
     };
 
-    worker.onerror = () => fail("Speech recognition could not start. Try a current version of Chrome, Edge or Firefox.");
+    worker.onerror = () => fail("Speech recognition couldn't start. Try a current version of Chrome, Edge or Firefox.");
     worker.onmessage = ({ data }) => {
+      if (job !== state.job) {
+        return;
+      }
+
       if (data.type === "loading") {
-        showTranscribeProgress(
-          `Loading speech recognition, ${Math.round(data.fraction * 100)}% (first time only)`,
-          data.fraction,
-        );
+        showProgress(`Getting speech recognition ready, ${percent(data.fraction)}`, data.fraction);
       } else if (data.type === "progress") {
-        showTranscribeProgress(`Transcribing, ${Math.round(data.fraction * 100)}%`, data.fraction);
-      } else if (data.type === "result") {
-        resolve(data);
+        showProgress(`Listening for swear words, ${percent(data.fraction)}`, data.fraction);
+      } else if (data.type === "words") {
+        addWords(data.words);
+      } else if (data.type === "done") {
+        resolve();
       } else if (data.type === "error") {
-        fail(`Speech recognition failed. ${data.message}`);
+        fail(`Speech recognition stopped working. ${data.message}`);
       }
     };
 
@@ -573,332 +179,647 @@ function runTranscriber(audio) {
   });
 }
 
-function renderCurseHits() {
-  elements.curseHitList.textContent = "";
-  elements.curseHitEmpty.classList.toggle("hidden", state.curseHits.length > 0);
-  elements.addHitsButton.disabled = state.curseHits.length === 0 || state.isTranscribing;
-
-  state.curseHits.forEach((hit, index) => {
-    const row = document.createElement("article");
-    row.className = "hit-row";
-    row.dataset.index = String(index);
-
-    const word = document.createElement("strong");
-    word.textContent = hit.word;
-
-    const time = document.createElement("span");
-    time.className = "hit-time";
-    time.textContent = `${formatTime(hit.start)} to ${formatTime(hit.end)}`;
-
-    const exact = document.createElement("span");
-    exact.className = "hit-exact";
-    exact.textContent = `${hit.start.toFixed(3)}s`;
-
-    const seekButton = document.createElement("button");
-    seekButton.className = "icon-button";
-    seekButton.type = "button";
-    seekButton.title = "Jump to this word";
-    seekButton.dataset.action = "seek-hit";
-    seekButton.dataset.index = String(index);
-    seekButton.innerHTML = '<i data-lucide="corner-down-right"></i>';
-
-    row.append(word, time, exact, seekButton);
-    elements.curseHitList.append(row);
+function addWords(words) {
+  words.forEach((word) => {
+    state.items.push({ ...word, id: state.nextId++, isMark: false, isAuto: false, choice: null });
   });
-
-  refreshIcons();
+  applyWordList();
+  renderWords();
 }
 
-function handleCurseHitClick(event) {
-  const button = event.target.closest("[data-action='seek-hit']");
-  const row = event.target.closest(".hit-row");
-  const index = Number(button?.dataset.index ?? row?.dataset.index);
-  const hit = state.curseHits[index];
-
-  if (!hit) {
-    return;
-  }
-
-  elements.video.currentTime = Math.max(0, hit.start - 0.35);
-}
-
-function replaceRangesWithCurseHits() {
-  if (!state.curseHits.length) {
-    return;
-  }
-
-  const duration = getVideoDuration();
-  state.ranges = state.curseHits.map((hit) => {
-    // Word times are not exact, so cover a little extra on both sides.
-    const start = clamp(hit.start - 0.15, 0, duration || Number.MAX_SAFE_INTEGER);
-    const end = clamp(hit.end + 0.15, start + 0.05, duration || hit.end + 0.15);
-    return {
-      id: createId(),
-      start,
-      end,
-      label: hit.word,
-    };
-  });
-
-  sortRanges();
-  renderRanges();
-  setStatus(`${state.ranges.length} detected range${state.ranges.length === 1 ? "" : "s"} loaded`, "ready");
-}
-
-function updateActiveHitRows() {
-  const time = elements.video.currentTime || 0;
-  elements.curseHitList.querySelectorAll(".hit-row").forEach((row) => {
-    const hit = state.curseHits[Number(row.dataset.index)];
-    row.classList.toggle("active", Boolean(hit && time >= hit.start && time <= hit.end));
+function applyWordList() {
+  const words = state.items.filter((item) => !item.isMark);
+  const hits = findCurseHits(words, parseCurseWords(state.curseWords));
+  words.forEach((item) => {
+    const middle = (item.start + item.end) / 2;
+    item.isAuto = hits.some((hit) => middle >= hit.start - 0.001 && middle <= hit.end + 0.001);
   });
 }
 
-async function exportCensoredVideo() {
-  if (!hasVideo()) {
-    return;
-  }
+// ---------- What gets censored ----------
 
-  if (!HTMLCanvasElement.prototype.captureStream || !window.MediaRecorder) {
-    setStatus("Recording export is not supported in this browser", "idle");
-    return;
-  }
+function isCensored(item) {
+  return item.choice ?? item.isAuto;
+}
 
-  await ensureAudioGraph();
+function getRange(item) {
+  const padding = item.isMark ? 0 : PADDING;
+  const limit = video.duration || Infinity;
+  const start = Math.max(0, item.start - padding + (item.startShift || 0));
+  const end = Math.min(limit, item.end + padding + (item.endShift || 0));
+  return { start, end: Math.max(start + NUDGE, end) };
+}
 
-  const previousTime = elements.video.currentTime;
-  const previousPaused = elements.video.paused;
-  const canvas = elements.recordingCanvas;
-  const context = canvas.getContext("2d");
-  const width = elements.video.videoWidth || 1280;
-  const height = elements.video.videoHeight || 720;
+function mergeRanges(ranges) {
+  const merged = [];
+  [...ranges]
+    .sort((a, b) => a.start - b.start)
+    .forEach((range) => {
+      const last = merged[merged.length - 1];
+      if (last && range.start <= last.end) {
+        last.end = Math.max(last.end, range.end);
+      } else {
+        merged.push({ ...range });
+      }
+    });
+  return merged;
+}
 
-  canvas.width = width;
-  canvas.height = height;
-
-  const canvasStream = canvas.captureStream(30);
-  const audioTracks = state.recorderDestination.stream.getAudioTracks();
-  const mixedStream = new MediaStream([...canvasStream.getVideoTracks(), ...audioTracks]);
-  const mimeType = getSupportedMimeType();
-  const chunks = [];
-
-  const recorder = new MediaRecorder(mixedStream, mimeType ? { mimeType } : undefined);
-  state.isRecording = true;
-  updateControls();
-  setStatus("Exporting video", "recording");
-  elements.progressWrap.hidden = false;
-  elements.downloadLink.hidden = true;
-  elements.exportProgress.value = 0;
-  elements.exportStatus.textContent = "Recording edited preview";
-
-  recorder.addEventListener("dataavailable", (event) => {
-    if (event.data.size > 0) {
-      chunks.push(event.data);
-    }
+function setCensored(items, value) {
+  items.forEach((item) => {
+    item.choice = value;
   });
+  refresh();
+}
 
-  const finished = new Promise((resolve) => {
-    recorder.addEventListener("stop", resolve, { once: true });
-  });
-
-  const drawFrame = () => {
-    context.drawImage(elements.video, 0, 0, width, height);
-    state.renderFrameId = requestAnimationFrame(drawFrame);
+function addMark() {
+  const length = Math.min(MARK_LENGTH, video.duration || MARK_LENGTH);
+  const start = Math.min(Math.max(0, video.currentTime - length / 2), Math.max(0, video.duration - length));
+  const mark = {
+    id: state.nextId++,
+    word: "marked by hand",
+    start,
+    end: start + length,
+    isMark: true,
+    isAuto: false,
+    choice: true,
   };
 
-  const stopRecording = () => {
-    if (recorder.state !== "inactive") {
-      recorder.stop();
-    }
-  };
+  video.pause();
+  state.items.push(mark);
+  state.items.sort((a, b) => a.start - b.start);
+  renderWords();
+  select(mark, { scroll: true });
+}
 
-  const progressTimer = window.setInterval(() => {
-    const duration = getVideoDuration() || 1;
-    elements.exportProgress.value = Math.min(100, (elements.video.currentTime / duration) * 100);
-  }, 150);
-
-  try {
-    elements.video.pause();
-    await seekTo(0);
-    drawFrame();
-    recorder.start(250);
-    elements.video.addEventListener("ended", stopRecording, { once: true });
-    await elements.video.play();
-    await finished;
-
-    const blob = new Blob(chunks, { type: mimeType || "video/webm" });
-    if (state.exportUrl) {
-      URL.revokeObjectURL(state.exportUrl);
-    }
-
-    state.exportUrl = URL.createObjectURL(blob);
-    elements.downloadLink.href = state.exportUrl;
-    elements.downloadLink.download = buildExportFileName();
-    elements.downloadLink.hidden = false;
-    elements.exportProgress.value = 100;
-    elements.exportStatus.textContent = "Export complete";
-    setStatus("Export complete", "ready");
-  } catch (error) {
-    stopRecording();
-    setStatus("Export failed", "idle");
-    console.error(error);
-  } finally {
-    window.clearInterval(progressTimer);
-    cancelAnimationFrame(state.renderFrameId);
-    canvasStream.getTracks().forEach((track) => track.stop());
-    state.isRecording = false;
-    updateControls();
-    elements.video.removeEventListener("ended", stopRecording);
-    await seekTo(Math.min(previousTime, getVideoDuration() || previousTime));
-    if (!previousPaused) {
-      elements.video.play().catch(() => setPlayIcon("play"));
-    }
+function select(item, { scroll = false } = {}) {
+  state.selectedId = item?.id ?? null;
+  refresh();
+  if (item && scroll) {
+    getElement(item).scrollIntoView({ block: "nearest" });
   }
 }
 
-function getSupportedMimeType() {
-  const options = [
-    "video/webm;codecs=vp9,opus",
-    "video/webm;codecs=vp8,opus",
-    "video/webm",
-  ];
-  return options.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+function getSelected() {
+  return state.items.find((item) => item.id === state.selectedId);
 }
 
-function buildExportFileName() {
-  const name = state.videoFile?.name || "video";
-  const baseName = name.replace(/\.[^.]+$/, "");
-  return `${baseName}-censored.webm`;
+// ---------- Drawing ----------
+
+// Redraws the transcript. Needed only when words are added or removed.
+function renderWords() {
+  const paragraphs = [];
+  let count = 0;
+  let previous = null;
+
+  state.items.forEach((item) => {
+    const endsSentence = /[.!?]["”]?$/.test(previous?.word || "");
+    const isPause = previous && item.start - previous.end > PARAGRAPH_PAUSE;
+    if (!previous || isPause || (count >= PARAGRAPH_WORDS && endsSentence)) {
+      const paragraph = document.createElement("p");
+      const time = document.createElement("button");
+      time.type = "button";
+      time.className = "stamp";
+      time.dataset.time = item.start;
+      time.textContent = formatTime(item.start);
+      time.setAttribute("aria-label", `Go to ${formatTime(item.start)}`);
+      paragraph.append(time);
+      paragraphs.push(paragraph);
+      count = 0;
+    }
+
+    const word = document.createElement("button");
+    word.type = "button";
+    word.className = "word";
+    word.dataset.id = item.id;
+    paragraphs[paragraphs.length - 1].append(word, " ");
+    count += 1;
+    previous = item;
+  });
+
+  $("words").replaceChildren(...paragraphs);
+  refresh();
 }
 
-function seekBy(delta) {
-  const duration = getVideoDuration();
-  elements.video.currentTime = clamp(elements.video.currentTime + delta, 0, duration || 0);
+// Brings everything on screen in line with the state.
+function refresh() {
+  const censored = state.items.filter(isCensored);
+  state.ranges = mergeRanges(censored.map(getRange));
+
+  const elements = $("words").querySelectorAll(".word");
+  const focusStop = getSelected() || censored[0] || state.items[0];
+  state.items.forEach((item, index) => {
+    const element = elements[index];
+    if (!element) {
+      return;
+    }
+
+    const covered = isCensored(item);
+    const text = item.isMark ? "marked" : covered ? maskWord(item.word) : item.word;
+    if (element.textContent !== text) {
+      element.textContent = text;
+    }
+    element.classList.toggle("censored", covered);
+    element.classList.toggle("selected", item.id === state.selectedId);
+    element.setAttribute("aria-label", covered ? `${bareWord(item)}, censored` : item.word);
+    // One tab stop for the whole transcript; arrow keys move between words.
+    element.tabIndex = item === focusStop ? 0 : -1;
+  });
+
+  renderMarks(censored);
+  renderInspector();
+
+  const count = censored.length;
+  const total = `${count} ${count === 1 ? "word" : "words"} censored`;
+  $("summary").textContent = state.isListening ? (count ? `${total} so far` : "Finding swear words") : count ? total : "Nothing to censor";
+  $("saveButton").disabled = state.isListening || !count || Boolean(state.save);
+  $("wordListButton").disabled = Boolean(state.save);
+  updateSound();
+}
+
+function renderMarks(censored) {
+  const duration = video.duration;
+  if (!duration) {
+    $("marks").replaceChildren();
+    return;
+  }
+
+  $("marks").replaceChildren(
+    ...censored.map((item) => {
+      const { start, end } = getRange(item);
+      const mark = document.createElement("button");
+      mark.type = "button";
+      mark.tabIndex = -1;
+      mark.dataset.id = item.id;
+      mark.className = item.id === state.selectedId ? "mark selected" : "mark";
+      mark.style.left = `${(start / duration) * 100}%`;
+      mark.style.width = `${((end - start) / duration) * 100}%`;
+      mark.setAttribute("aria-label", `${bareWord(item)} at ${formatTime(start)}`);
+      return mark;
+    }),
+  );
+}
+
+function renderInspector() {
+  const panel = $("inspector");
+  const item = getSelected();
+  const focusedAction = panel.contains(document.activeElement) ? document.activeElement.dataset.action : "";
+
+  if (!item) {
+    const hint = document.createElement("p");
+    hint.className = "hint";
+    hint.textContent = state.items.length
+      ? "Click a word to censor it. Click a censored word to change it."
+      : "Words appear here as they are heard.";
+    panel.replaceChildren(hint);
+    return;
+  }
+
+  const covered = isCensored(item);
+  const title = document.createElement("p");
+  title.className = "inspector-title";
+  title.textContent = item.isMark ? "Marked by hand" : `“${bareWord(item)}”`;
+
+  const actions = document.createElement("div");
+  actions.className = "inspector-actions";
+  actions.append(createAction("listen", "Listen"));
+  if (item.isMark) {
+    actions.append(createAction("remove", "Remove"));
+  } else {
+    actions.append(createAction("toggle", covered ? "Don't censor" : "Censor"));
+    const others = getSameWords(item).filter((other) => isCensored(other) !== covered);
+    if (others.length) {
+      const total = getSameWords(item).length;
+      actions.append(createAction("all", covered ? `Censor all ${total}` : `Don't censor any of ${total}`));
+    }
+  }
+
+  const parts = [title, actions];
+  if (covered) {
+    const { start, end } = getRange(item);
+    const times = document.createElement("div");
+    times.className = "inspector-times";
+    times.append(createTimeControl("Start", "start", start), createTimeControl("End", "end", end));
+    parts.push(times);
+  }
+
+  panel.replaceChildren(...parts);
+  if (focusedAction) {
+    (panel.querySelector(`[data-action="${focusedAction}"]`) || panel.querySelector("button"))?.focus();
+  }
+}
+
+function createAction(action, text) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "button small";
+  button.dataset.action = action;
+  button.textContent = text;
+  return button;
+}
+
+function createTimeControl(label, edge, seconds) {
+  const group = document.createElement("div");
+  group.className = "time-control";
+  const text = document.createElement("span");
+  text.textContent = `${label} ${formatTime(seconds, 2)}`;
+  const earlier = createAction(`${edge}-earlier`, "−");
+  earlier.setAttribute("aria-label", `${label} earlier`);
+  const later = createAction(`${edge}-later`, "+");
+  later.setAttribute("aria-label", `${label} later`);
+  group.append(text, earlier, later);
+  return group;
+}
+
+function handleInspectorAction(action) {
+  const item = getSelected();
+  if (!item) {
+    return;
+  }
+
+  if (action === "listen") {
+    const { start, end } = getRange(item);
+    play(Math.max(0, start - 1), end + 0.8);
+  } else if (action === "toggle") {
+    setCensored([item], !isCensored(item));
+  } else if (action === "all") {
+    setCensored(getSameWords(item), isCensored(item));
+  } else if (action === "remove") {
+    state.items = state.items.filter((other) => other !== item);
+    state.selectedId = null;
+    renderWords();
+  } else {
+    const [edge, direction] = action.split("-");
+    nudge(item, edge, direction === "later" ? NUDGE : -NUDGE);
+  }
+}
+
+function nudge(item, edge, amount) {
+  const { start, end } = getRange(item);
+  const isTooShort = edge === "start" ? end - (start + amount) < NUDGE : end + amount - start < NUDGE;
+  const isOutside = edge === "start" ? start + amount < -0.001 : end + amount > video.duration + 0.001;
+  if (isTooShort || isOutside) {
+    return;
+  }
+
+  const key = `${edge}Shift`;
+  item[key] = (item[key] || 0) + amount;
+  refresh();
+}
+
+function getSameWords(item) {
+  const word = normalizeWord(item.word);
+  return word ? state.items.filter((other) => !other.isMark && normalizeWord(other.word) === word) : [item];
+}
+
+function getElement(item) {
+  return $("words").querySelector(`[data-id="${item.id}"]`);
+}
+
+function bareWord(item) {
+  return item.word.replace(/^[\s"“(]+|[\s.,;:!?"”)]+$/g, "") || item.word;
+}
+
+// "shit," becomes "s•••,"
+function maskWord(word) {
+  let isFirst = true;
+  return word.replace(/[\p{L}\p{N}*@$]/gu, (letter) => {
+    const shown = isFirst ? letter : "•";
+    isFirst = false;
+    return shown;
+  });
+}
+
+function showToast(message) {
+  $("toast").textContent = message;
+  $("toast").classList.add("visible");
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => $("toast").classList.remove("visible"), 6000);
+}
+
+// ---------- Playing ----------
+
+function play(from, until = null) {
+  setUpSound();
+  if (from !== undefined) {
+    video.currentTime = from;
+  }
+  state.stopAt = until;
+  video.play().catch(() => {});
+}
+
+function togglePlay() {
+  if (video.paused) {
+    play();
+  } else {
+    video.pause();
+  }
 }
 
 function seekTo(time) {
-  return new Promise((resolve) => {
-    let finished = false;
-    const finish = () => {
-      if (!finished) {
-        finished = true;
-        elements.video.removeEventListener("seeked", finish);
-        resolve();
-      }
-    };
+  state.stopAt = null;
+  video.currentTime = time;
+}
 
-    elements.video.addEventListener("seeked", finish, { once: true });
-    elements.video.currentTime = time;
-    if (Math.abs(elements.video.currentTime - time) < 0.02) {
-      requestAnimationFrame(finish);
+function setUpSound() {
+  if (!state.audio) {
+    const context = new AudioContext();
+    const sound = context.createGain();
+    const beep = context.createGain();
+    const oscillator = context.createOscillator();
+
+    beep.gain.value = 0;
+    oscillator.frequency.value = BEEP.frequency;
+    context.createMediaElementSource(video).connect(sound).connect(context.destination);
+    oscillator.connect(beep).connect(context.destination);
+    oscillator.start();
+    state.audio = { context, sound, beep, isCovered: null, cover: "" };
+  }
+
+  state.audio.context.resume();
+}
+
+function updateSound() {
+  const { audio, cover } = state;
+  if (!audio) {
+    return;
+  }
+
+  const time = video.currentTime;
+  const isCovered =
+    cover !== "original" && !video.paused && state.ranges.some((range) => time >= range.start && time <= range.end);
+  if (isCovered === audio.isCovered && cover === audio.cover) {
+    return;
+  }
+
+  audio.isCovered = isCovered;
+  audio.cover = cover;
+  const now = audio.context.currentTime;
+  audio.sound.gain.setTargetAtTime(isCovered ? 0 : 1, now, 0.005);
+  audio.beep.gain.setTargetAtTime(isCovered && cover === "beep" ? BEEP.level : 0, now, 0.005);
+}
+
+function followPlayback() {
+  updateSound();
+  if (!video.paused) {
+    if (state.stopAt !== null && video.currentTime >= state.stopAt) {
+      state.stopAt = null;
+      video.pause();
+    }
+    updateTime();
+  }
+  requestAnimationFrame(followPlayback);
+}
+
+function updateTime() {
+  const time = video.currentTime;
+  $("currentTime").textContent = formatTime(time);
+  $("seek").value = time;
+  $("seek").setAttribute("aria-valuetext", formatTime(time));
+  $("seek").style.setProperty("--played", video.duration ? time / video.duration : 0);
+
+  const current = state.items.find((item) => !item.isMark && time >= item.start && time < item.end);
+  const element = current && getElement(current);
+  const previous = $("words").querySelector(".now");
+  if (element === previous) {
+    return;
+  }
+
+  previous?.classList.remove("now");
+  element?.classList.add("now");
+  // Keep the spoken word in view, unless the person is scrolling the transcript themselves.
+  if (element && !video.paused && Date.now() - state.scrolledAt > 4000) {
+    const box = $("words");
+    const top = element.offsetTop - box.offsetTop;
+    if (top < box.scrollTop || top > box.scrollTop + box.clientHeight - 60) {
+      box.scrollTo({ top: top - box.clientHeight / 3 });
+    }
+  }
+}
+
+// ---------- Saving ----------
+
+async function saveVideo() {
+  const controller = new AbortController();
+  const saveLabel = [...$("saveButton").childNodes];
+  state.save = controller;
+  video.pause();
+  showSaving(0);
+  refresh();
+
+  try {
+    const { exportVideo } = await import("./exporter.js");
+    const result = await exportVideo({
+      file: state.file,
+      ranges: state.ranges,
+      beep: state.saveCover === "mute" ? null : BEEP,
+      signal: controller.signal,
+      onProgress: showSaving,
+    });
+
+    if (result) {
+      download(result);
+      showToast(`Saved ${result.name}`);
+    }
+  } catch (error) {
+    console.error(error);
+    showToast(`The video wasn't saved. ${error.message}`);
+  } finally {
+    state.save = null;
+    $("saveButton").replaceChildren(...saveLabel);
+    $("cancelSaveButton").hidden = true;
+    $("openButton").hidden = false;
+    refresh();
+  }
+}
+
+function showSaving(fraction) {
+  $("saveButton").textContent = `Saving, ${percent(fraction)}`;
+  $("cancelSaveButton").hidden = false;
+  $("openButton").hidden = true;
+}
+
+function download({ blob, name }) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+// ---------- Helpers ----------
+
+function formatTime(seconds, decimals = 0) {
+  const scale = 10 ** decimals;
+  const total = Math.floor(Math.max(0, seconds || 0) * scale + 0.0001) / scale;
+  const minutes = Math.floor(total / 60);
+  const rest = (total - minutes * 60).toFixed(decimals);
+  return `${minutes}:${rest.padStart(decimals ? 3 + decimals : 2, "0")}`;
+}
+
+function percent(fraction) {
+  return `${Math.round(fraction * 100)}%`;
+}
+
+function readSetting(name) {
+  try {
+    return localStorage.getItem(`cleancut.${name}`);
+  } catch {
+    return null;
+  }
+}
+
+function writeSetting(name, value) {
+  try {
+    localStorage.setItem(`cleancut.${name}`, value);
+  } catch {
+    // Settings last only for this visit when storage is blocked.
+  }
+}
+
+// ---------- Events ----------
+
+function bindEvents() {
+  $("chooseButton").addEventListener("click", () => $("fileInput").click());
+  $("openButton").addEventListener("click", () => $("fileInput").click());
+  $("fileInput").addEventListener("change", ({ target }) => {
+    openFile(target.files[0]);
+    target.value = "";
+  });
+
+  document.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    document.body.classList.add("dragging");
+  });
+  document.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) {
+      document.body.classList.remove("dragging");
+    }
+  });
+  document.addEventListener("drop", (event) => {
+    event.preventDefault();
+    document.body.classList.remove("dragging");
+    openFile(event.dataTransfer.files[0]);
+  });
+
+  video.addEventListener("loadedmetadata", () => {
+    $("seek").max = video.duration;
+    $("duration").textContent = formatTime(video.duration);
+    updateTime();
+    refresh();
+  });
+  video.addEventListener("error", () => {
+    if (!state.file) {
+      return;
+    }
+    stopListening();
+    state.file = null;
+    document.body.dataset.view = "start";
+    showOpenError("This browser can't play that video. Try an MP4 or WebM file.");
+  });
+  video.addEventListener("timeupdate", updateTime);
+  video.addEventListener("seeked", updateTime);
+  video.addEventListener("click", togglePlay);
+  ["play", "pause"].forEach((name) =>
+    video.addEventListener(name, () => {
+      $("playButton").classList.toggle("playing", !video.paused);
+      $("playButton").setAttribute("aria-label", video.paused ? "Play" : "Pause");
+    }),
+  );
+
+  $("playButton").addEventListener("click", togglePlay);
+  $("seek").addEventListener("input", ({ target }) => seekTo(Number(target.value)));
+  $("markButton").addEventListener("click", addMark);
+  document.querySelectorAll('[name="cover"]').forEach((input) => {
+    input.checked = input.value === state.cover;
+    input.addEventListener("change", () => {
+      state.cover = input.value;
+      if (state.cover !== "original") {
+        state.saveCover = state.cover;
+      }
+      updateSound();
+    });
+  });
+
+  $("marks").addEventListener("click", ({ target }) => {
+    const item = state.items.find(({ id }) => id === Number(target.dataset.id));
+    if (item) {
+      seekTo(getRange(item).start);
+      select(item, { scroll: true });
+    }
+  });
+
+  $("words").addEventListener("click", ({ target }) => {
+    if (target.dataset.time) {
+      seekTo(Number(target.dataset.time));
+      return;
+    }
+
+    const item = state.items.find(({ id }) => id === Number(target.dataset.id));
+    if (!item) {
+      return;
+    }
+    // A plain word is censored right away. A censored word opens its options instead.
+    if (!isCensored(item) && !state.save) {
+      item.choice = true;
+    }
+    if (video.paused) {
+      seekTo(getRange(item).start);
+    }
+    select(item);
+  });
+  $("words").addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!step || !event.target.classList.contains("word")) {
+      return;
+    }
+    const words = [...$("words").querySelectorAll(".word")];
+    const next = words[words.indexOf(event.target) + step];
+    if (next) {
+      event.preventDefault();
+      event.target.tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    }
+  });
+  ["wheel", "touchmove"].forEach((name) =>
+    $("words").addEventListener(name, () => (state.scrolledAt = Date.now()), { passive: true }),
+  );
+  $("inspector").addEventListener("click", ({ target }) => {
+    if (target.dataset.action && (!state.save || target.dataset.action === "listen")) {
+      handleInspectorAction(target.dataset.action);
+    }
+  });
+
+  $("saveButton").addEventListener("click", saveVideo);
+  $("cancelSaveButton").addEventListener("click", () => state.save?.abort());
+
+  const dialog = $("wordListDialog");
+  $("wordListButton").addEventListener("click", () => {
+    $("wordListInput").value = state.curseWords;
+    dialog.returnValue = "";
+    dialog.showModal();
+  });
+  $("resetWordsButton").addEventListener("click", () => {
+    $("wordListInput").value = DEFAULT_CURSE_WORDS;
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue === "save") {
+      state.curseWords = $("wordListInput").value;
+      writeSetting("curseWords", state.curseWords);
+      applyWordList();
+      refresh();
+    }
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const isBusy = event.target.closest?.("button, input, textarea, dialog");
+    if (event.code === "Space" && !isBusy && document.body.dataset.view === "editor") {
+      event.preventDefault();
+      togglePlay();
     }
   });
 }
 
-function updateControls() {
-  const enabled = hasVideo() && !state.isRecording && !state.isTranscribing;
-  [
-    elements.addRangeButton,
-    elements.exportButton,
-    elements.forwardButton,
-    elements.markButton,
-    elements.playButton,
-    elements.rewindButton,
-    elements.transcribeButton,
-  ].forEach((button) => {
-    button.disabled = !enabled;
-  });
-
-  elements.addHitsButton.disabled = state.curseHits.length === 0 || state.isTranscribing;
-  elements.video.controls = !state.isRecording;
-}
-
-function updateTimeDisplay() {
-  elements.currentTime.textContent = formatTime(elements.video.currentTime || 0);
-  elements.duration.textContent = formatTime(getVideoDuration() || 0);
-}
-
-function updateActiveRangeRows() {
-  const activeRange = getActiveRange();
-  elements.rangeList.querySelectorAll(".range-row").forEach((row) => {
-    row.classList.toggle("active", activeRange?.id === row.dataset.id);
-  });
-}
-
-function setPlayIcon(icon) {
-  elements.playButton.innerHTML = `<i data-lucide="${icon}"></i>`;
-  refreshIcons();
-}
-
-function setStatus(message, tone) {
-  elements.statusText.textContent = message;
-  elements.statusPill.classList.toggle("ready", tone === "ready");
-  elements.statusPill.classList.toggle("recording", tone === "recording");
-}
-
-function hasVideo() {
-  return Boolean(state.videoFile && Number.isFinite(elements.video.duration) && elements.video.duration > 0);
-}
-
-function getVideoDuration() {
-  return Number.isFinite(elements.video.duration) ? elements.video.duration : 0;
-}
-
-function sortRanges() {
-  state.ranges.sort((a, b) => a.start - b.start || a.end - b.end);
-}
-
-function getCurseWords() {
-  return elements.curseWords.value
-    .split(",")
-    .map((word) => word.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function parseTime(value) {
-  const normalized = String(value).trim().replace(",", ".");
-  if (!normalized) {
-    return Number.NaN;
-  }
-
-  if (!normalized.includes(":")) {
-    return Number(normalized);
-  }
-
-  const parts = normalized.split(":").map(Number);
-  if (parts.some((part) => Number.isNaN(part))) {
-    return Number.NaN;
-  }
-
-  return parts.reduce((total, part) => total * 60 + part, 0);
-}
-
-function formatTime(seconds) {
-  const safeSeconds = Math.max(0, seconds || 0);
-  const minutes = Math.floor(safeSeconds / 60);
-  const remainingSeconds = safeSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${remainingSeconds.toFixed(3).padStart(6, "0")}`;
-}
-
-function formatInputTime(seconds) {
-  return Number(seconds).toFixed(3);
-}
-
-function clamp(value, min, max) {
-  return Math.min(Math.max(value, min), max);
-}
-
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function createId() {
-  return window.crypto?.randomUUID?.() || `range-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function refreshIcons() {
-  if (window.lucide) {
-    window.lucide.createIcons();
-  }
-}
-
-initialize();
+bindEvents();
+followPlayback();
