@@ -1,6 +1,6 @@
 {
   "name": "cleancut-video-censor",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "description": "Web app that finds curse words in videos and mutes or beeps them, entirely in the browser.",
   "engines": {
@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node serve.js",
-    "check": "node --check serve.js && node --check docs/app.js && node --check docs/exporter.js && node --check docs/matcher.js && node --check docs/features.js && node --check docs/leveler.js && node --check docs/spotter.js && node --check docs/transcriber.js",
-    "test": "node tests/matcher.test.js && node tests/spotter.test.mjs && node tests/leveler.test.mjs"
+    "check": "node --check serve.js && node --check docs/app.js && node --check docs/exporter.js && node --check docs/matcher.js && node --check docs/features.js && node --check docs/leveler.js && node --check docs/spotter.js && node --check docs/writer.js && node --check docs/model.js && node --check docs/listener.js && node --check docs/listener-worker.js",
+    "test": "node tests/matcher.test.js && node tests/spotter.test.mjs && node tests/leveler.test.mjs && node tests/writer.test.mjs"
   }
 }

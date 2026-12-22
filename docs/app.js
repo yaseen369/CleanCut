@@ -18,6 +18,8 @@ const state = {
   // Each has: id, word, start, end, isAuto, choice (true, false or null for "follow the word list").
   items: [],
   // What the speech model reported: the words it wrote down, and listed words it found in the sound.
+  // It listens to the video in parts, which can finish in any order.
+  parts: [],
   words: [],
   hits: [],
   ranges: [],
@@ -29,7 +31,7 @@ const state = {
   cover: "beep",
   saveCover: "beep",
   curseWords: readSetting("curseWords") || DEFAULT_CURSE_WORDS,
-  worker: null,
+  listener: null,
   job: 0,
   isListening: false,
   save: null,
@@ -41,7 +43,12 @@ const state = {
 // ---------- Opening a video ----------
 
 function openFile(file) {
-  if (!file || state.save) {
+  if (!file) {
+    return;
+  }
+
+  if (state.save) {
+    showOpenError(`${state.file.name} is still being saved. Try again in a moment.`);
     return;
   }
 
@@ -55,6 +62,7 @@ function openFile(file) {
   state.file = file;
   state.fileUrl = URL.createObjectURL(file);
   state.items = [];
+  state.parts = [];
   state.words = [];
   state.hits = [];
   state.selectedId = null;
@@ -62,10 +70,27 @@ function openFile(file) {
 
   $("startError").textContent = "";
   $("fileName").textContent = file.name;
-  document.body.dataset.view = "editor";
+  showEditor();
   video.src = state.fileUrl;
   renderWords();
   listen(file);
+}
+
+// The browser's Back button leads from the editor to the start page, and Forward leads back.
+function showEditor() {
+  document.body.dataset.view = "editor";
+  if (history.state !== "editor") {
+    history.pushState("editor", "");
+  }
+}
+
+// The video stays open and keeps being worked on, so a wrong click doesn't lose anything.
+function showStart() {
+  video.pause();
+  document.body.dataset.view = "start";
+  $("startError").textContent = "";
+  $("returnButton").hidden = !state.file;
+  $("returnButton").textContent = state.file ? `Back to ${state.file.name}` : "";
 }
 
 function showOpenError(message) {
@@ -91,7 +116,7 @@ async function listen(file) {
     }
 
     state.soundStart = soundStart;
-    await runTranscriber(audio, job);
+    await runListener(audio, job);
     if (job === state.job) {
       finishListening(state.words.length ? "" : "No speech was found in this video.");
     }
@@ -114,9 +139,8 @@ function finishListening(message) {
 function stopListening() {
   state.job += 1;
   if (state.isListening) {
-    state.worker?.terminate();
-    state.worker = null;
     state.isListening = false;
+    state.listener?.then((listener) => listener.stop());
   }
 }
 
@@ -163,44 +187,45 @@ async function readSoundStart(file) {
   }
 }
 
-function runTranscriber(audio, job) {
-  state.worker ||= new Worker("transcriber.js", { type: "module" });
-  const worker = state.worker;
+// The listener loads on first use, together with the speech model.
+function getListener() {
+  state.listener ||= import("./listener.js").then(({ Listener }) => new Listener());
+  return state.listener;
+}
 
-  return new Promise((resolve, reject) => {
-    const fail = (message) => {
-      worker.terminate();
-      if (state.worker === worker) {
-        state.worker = null;
-      }
-      reject(new Error(message));
-    };
+// Starts the download while the person is still picking a file. Errors show up when a video is opened.
+function warmUp() {
+  getListener()
+    .then((listener) => listener.prepare())
+    .catch(() => {});
+}
 
-    worker.onerror = () => fail("Speech recognition couldn't start. Try a current version of Chrome, Edge or Firefox.");
-    worker.onmessage = ({ data }) => {
-      if (job !== state.job) {
-        return;
-      }
+async function runListener(audio, job) {
+  const listener = await getListener();
+  if (job !== state.job) {
+    return;
+  }
 
-      if (data.type === "loading") {
-        showProgress(`Getting speech recognition ready, ${percent(data.fraction)}`, data.fraction);
-      } else if (data.type === "progress") {
-        showProgress(`Listening for swear words, ${percent(data.fraction)}`, data.fraction);
-      } else if (data.type === "heard") {
-        state.words.push(...data.words.map(toVideoTime));
-        state.hits.push(...data.hits.map(toVideoTime));
-        updateItems();
-      } else if (data.type === "hits") {
-        state.hits = data.hits.map(toVideoTime);
-        updateItems();
-      } else if (data.type === "done") {
-        resolve();
-      } else if (data.type === "error") {
-        fail(`Speech recognition stopped working. ${data.message}`);
+  const whileCurrent =
+    (action) =>
+    (...values) => {
+      if (job === state.job) {
+        action(...values);
       }
     };
-
-    worker.postMessage({ type: "listen", audio, phrases: getSpokenPhrases() }, [audio.buffer]);
+  await listener.listen(audio, getSpokenPhrases(), {
+    onLoading: whileCurrent((fraction) =>
+      showProgress(`Getting speech recognition ready, ${percent(fraction)}`, fraction),
+    ),
+    onProgress: whileCurrent((fraction) => showProgress(`Listening for swear words, ${percent(fraction)}`, fraction)),
+    onHeard: whileCurrent((index, { words, hits }) => {
+      const part = (state.parts[index] ||= {});
+      part.words = words?.map(toVideoTime) || part.words;
+      part.hits = hits.map(toVideoTime);
+      state.words = state.parts.flatMap((heard) => heard.words);
+      state.hits = state.parts.flatMap((heard) => heard.hits);
+      updateItems();
+    }),
   });
 }
 
@@ -224,7 +249,11 @@ function updateItems() {
   // Leaves out words that were just removed from the list, until the new search is done.
   const phrases = new Set(getSpokenPhrases());
   state.hits.filter((hit) => phrases.has(hit.word)).forEach((hit) => {
-    const covered = items.filter((item) => item.start < hit.end && item.end > hit.start);
+    // The two sources can be a moment apart, so touching a neighbouring word isn't enough.
+    const covered = items.filter((item) => {
+      const shared = Math.min(item.end, hit.end) - Math.max(item.start, hit.start);
+      return shared > 0 && shared >= Math.min(item.end - item.start, hit.end - hit.start) / 2 - 0.001;
+    });
     const heard = covered.map((item) => normalizeWord(item.word)).join("");
     const wanted = hit.word.split(" ").map(normalizeWord).join("");
     if (covered.some((item) => item.isAuto) || (covered.length && heard.includes(wanted))) {
@@ -752,7 +781,19 @@ function writeSetting(name, value) {
 // ---------- Events ----------
 
 function bindEvents() {
-  $("chooseButton").addEventListener("click", () => $("fileInput").click());
+  $("chooseButton").addEventListener("click", () => {
+    $("fileInput").click();
+    warmUp();
+  });
+  $("homeButton").addEventListener("click", () => history.back());
+  $("returnButton").addEventListener("click", () => history.forward());
+  window.addEventListener("popstate", ({ state: view }) => {
+    if (view === "editor" && state.file) {
+      showEditor();
+    } else {
+      showStart();
+    }
+  });
   $("openButton").addEventListener("click", () => $("fileInput").click());
   $("fileInput").addEventListener("change", ({ target }) => {
     openFile(target.files[0]);
@@ -786,7 +827,7 @@ function bindEvents() {
     }
     stopListening();
     state.file = null;
-    document.body.dataset.view = "start";
+    showStart();
     showOpenError("This browser can't play that video. Try an MP4 or WebM file.");
   });
   video.addEventListener("timeupdate", updateTime);
@@ -880,7 +921,7 @@ function bindEvents() {
       state.curseWords = $("wordListInput").value;
       writeSetting("curseWords", state.curseWords);
       updateItems();
-      state.worker?.postMessage({ type: "search", phrases: getSpokenPhrases() });
+      state.listener?.then((listener) => listener.search(getSpokenPhrases()));
     }
   });
 
@@ -893,5 +934,7 @@ function bindEvents() {
   });
 }
 
+// A reload always begins on the start page.
+history.replaceState(null, "");
 bindEvents();
 followPlayback();

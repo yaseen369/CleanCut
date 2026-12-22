@@ -24,7 +24,10 @@
         <p class="lead">
           Drop in a video. CleanCut finds the swear words, covers them, and gives you a clean copy.
         </p>
-        <button class="button primary large" id="chooseButton" type="button">Choose a video</button>
+        <div class="start-actions">
+          <button class="button primary large" id="chooseButton" type="button">Choose a video</button>
+          <button class="button large" id="returnButton" type="button" hidden></button>
+        </div>
         <p class="start-error" id="startError" role="alert"></p>
       </div>
       <p class="fine-print">
@@ -34,7 +37,7 @@
 
     <div class="editor" id="editorView">
       <header class="bar">
-        <p class="wordmark">CleanCut</p>
+        <button class="wordmark" id="homeButton" type="button" title="Go to the start page"><span aria-hidden="true">←</span> CleanCut</button>
         <p class="file-name" id="fileName"></p>
         <button class="button quiet" id="openButton" type="button">Open another</button>
         <button class="button quiet" id="cancelSaveButton" type="button" hidden>Cancel</button>

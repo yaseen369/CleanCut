@@ -18,6 +18,7 @@ Open **[yaseen369.github.io/CleanCut](https://yaseen369.github.io/CleanCut/)** a
 - Marks any other moment by hand
 - Saves a clean MP4 or WebM in seconds. The picture is copied without quality loss where the format allows it
 - Uses your own word list if you want one
+- Lets you go back to the start page and return without losing your work
 - Works on phones, with the keyboard, and in light and dark mode
 
 ## Tech stack
@@ -25,18 +26,20 @@ Open **[yaseen369.github.io/CleanCut](https://yaseen369.github.io/CleanCut/)** a
 | Part | Technology |
 | --- | --- |
 | App | HTML, CSS, JavaScript |
-| Speech to text | NVIDIA Parakeet 110M (English), run with ONNX Runtime in a Web Worker (WebAssembly) |
+| Speech to text | NVIDIA Parakeet 110M (English), run with ONNX Runtime in Web Workers (WebAssembly) |
 | Preview and saving | Web Audio API, WebCodecs through Mediabunny |
 
 ## How it works
 
 1. The browser decodes the video's sound to 16 kHz mono audio.
-2. A background worker evens out the loudness, so quiet speech next to loud parts is heard too, and reads the audio in overlapping parts. For every 0.08 seconds, the speech model says how likely each piece of a word is.
-3. The likeliest pieces become the transcript. The worker also checks how well every word on the profanity list fits the sound, so a swear word is found even where the transcript has another spelling. You can change the list on the page.
+2. The loudness is evened out, so quiet speech next to loud parts is heard too. Several background workers then share the audio in overlapping parts. For every 0.08 seconds, the speech model says how likely each piece of a word is.
+3. A small second network turns this into the transcript. The worker also checks how well every word on the profanity list fits the sound, so a swear word is found even where the transcript has another spelling. You can change the list on the page.
 4. During playback the page checks the current time against the matches and mutes the audio or plays a beep.
 5. Saving copies the picture into a new file and encodes the sound again with the matches covered.
 
 The first transcription loads about 150 MB (the speech engine and model). The browser then keeps the model for next time.
+
+The worker count depends on the device: up to three on computers with at least 4 cores and 8 GB of memory, one on phones.
 
 ## Limits
 
@@ -52,14 +55,17 @@ The first transcription loads about 150 MB (the speech engine and model). The br
 docs/               The whole website (GitHub Pages serves this folder)
   index.html, styles.css, app.js
   matcher.js        Finds curse words in the transcript
-  transcriber.js    Speech recognition worker
+  listener.js       Shares the sound among several workers
+  listener-worker.js  Runs the speech model on one part of the sound
+  model.js          Downloads the speech model and keeps it in the browser
   leveler.js        Makes quiet speech as loud as the rest
   features.js       Prepares the sound for the speech model
+  writer.js         Writes the transcript from what the model heard
   spotter.js        Finds curse words in the sound
   exporter.js       Writes the clean video
   models/, vendor/  Bundled speech model and libraries
 serve.js            Small local web server
-tests/              matcher.test.js, spotter.test.mjs, leveler.test.mjs
+tests/              matcher.test.js, spotter.test.mjs, leveler.test.mjs, writer.test.mjs
 ```
 
 ## Run it locally

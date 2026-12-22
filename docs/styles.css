@@ -79,6 +79,20 @@ body[data-view="editor"] .start {
   letter-spacing: -0.03em;
 }
 
+#homeButton {
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+#homeButton:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
 .button {
   min-height: 40px;
   padding: 0 16px;
@@ -176,6 +190,24 @@ body[data-view="editor"] .start {
 
 .start .button.primary:hover {
   background: #33373d;
+}
+
+.start-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+#returnButton {
+  overflow: hidden;
+  max-width: 100%;
+  border-color: var(--on-signal);
+  background: transparent;
+  text-overflow: ellipsis;
+}
+
+#returnButton:hover {
+  background: rgb(0 0 0 / 8%);
 }
 
 .button.large {
