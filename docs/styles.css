@@ -697,3 +697,7 @@ progress::-moz-progress-bar {
     grid-template-columns: 1fr;
   }
 }
+
+[hidden] {
+  display: none !important;
+}
