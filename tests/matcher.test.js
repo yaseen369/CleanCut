@@ -1,6 +1,6 @@
 const assert = require("assert");
 
-const { findCurseHits } = require("../docs/matcher");
+const { DEFAULT_CURSE_WORDS, findCurseHits, parseCurseWords } = require("../docs/matcher");
 
 const words = [
   { word: "Okay", start: 0, end: 0.3 },
@@ -61,6 +61,20 @@ assert.deepStrictEqual(
     ["f***", 0.2, 0.6],
     ["s***", 1, 1.4],
   ],
+);
+
+// Longer words built from a strong curse word count too, but ordinary words don't.
+const compounds = findCurseHits(
+  ["absofuckinglutely", "shittin'", "class", "Dickens", "cockpit", "shiitake", "assist"].map((word, index) => ({
+    word,
+    start: index,
+    end: index + 0.5,
+  })),
+  parseCurseWords(DEFAULT_CURSE_WORDS),
+);
+assert.deepStrictEqual(
+  compounds.map((hit) => hit.word),
+  ["absofuckinglutely", "shittin'"],
 );
 
 console.log("matcher ok");

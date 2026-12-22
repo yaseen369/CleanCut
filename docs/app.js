@@ -1,6 +1,8 @@
 const BEEP = { frequency: 980, level: 0.15 };
 // Word times are not exact, so each censored word covers a little extra on both sides.
-const PADDING = 0.15;
+// Measured by muting words in real recordings until they could no longer be recognized.
+const PADDING_BEFORE = 0.24;
+const PADDING_AFTER = 0.16;
 const NUDGE = 0.05;
 const MARK_LENGTH = 0.8;
 const PARAGRAPH_PAUSE = 1.2;
@@ -15,9 +17,14 @@ const state = {
   // Everything that can be censored: transcript words, and moments marked by hand (isMark).
   // Each has: id, word, start, end, isAuto, choice (true, false or null for "follow the word list").
   items: [],
+  // What the speech model reported: the words it wrote down, and listed words it found in the sound.
+  words: [],
+  hits: [],
   ranges: [],
   selectedId: null,
   nextId: 1,
+  // Seconds of picture before the sound begins. Usually 0.
+  soundStart: 0,
   // What is heard while playing: "mute", "beep" or "original". Saving uses the last of the first two.
   cover: "beep",
   saveCover: "beep",
@@ -48,6 +55,8 @@ function openFile(file) {
   state.file = file;
   state.fileUrl = URL.createObjectURL(file);
   state.items = [];
+  state.words = [];
+  state.hits = [];
   state.selectedId = null;
   state.stopAt = null;
 
@@ -76,14 +85,15 @@ async function listen(file) {
   refresh();
 
   try {
-    const audio = await readAudio(file);
+    const [audio, soundStart] = await Promise.all([readAudio(file), readSoundStart(file)]);
     if (job !== state.job) {
       return;
     }
 
+    state.soundStart = soundStart;
     await runTranscriber(audio, job);
     if (job === state.job) {
-      finishListening(state.items.some((item) => !item.isMark) ? "" : "No speech was found in this video.");
+      finishListening(state.words.length ? "" : "No speech was found in this video.");
     }
   } catch (error) {
     if (job === state.job) {
@@ -143,6 +153,16 @@ async function readAudio(file) {
   return mono;
 }
 
+async function readSoundStart(file) {
+  try {
+    const { getSoundStart } = await import("./exporter.js");
+    return await getSoundStart(file);
+  } catch (error) {
+    console.warn("The start of the sound couldn't be read.", error);
+    return 0;
+  }
+}
+
 function runTranscriber(audio, job) {
   state.worker ||= new Worker("transcriber.js", { type: "module" });
   const worker = state.worker;
@@ -166,8 +186,13 @@ function runTranscriber(audio, job) {
         showProgress(`Getting speech recognition ready, ${percent(data.fraction)}`, data.fraction);
       } else if (data.type === "progress") {
         showProgress(`Listening for swear words, ${percent(data.fraction)}`, data.fraction);
-      } else if (data.type === "words") {
-        addWords(data.words);
+      } else if (data.type === "heard") {
+        state.words.push(...data.words.map(toVideoTime));
+        state.hits.push(...data.hits.map(toVideoTime));
+        updateItems();
+      } else if (data.type === "hits") {
+        state.hits = data.hits.map(toVideoTime);
+        updateItems();
       } else if (data.type === "done") {
         resolve();
       } else if (data.type === "error") {
@@ -175,25 +200,68 @@ function runTranscriber(audio, job) {
       }
     };
 
-    worker.postMessage(audio, [audio.buffer]);
+    worker.postMessage({ type: "listen", audio, phrases: getSpokenPhrases() }, [audio.buffer]);
   });
 }
 
-function addWords(words) {
-  words.forEach((word) => {
-    state.items.push({ ...word, id: state.nextId++, isMark: false, isAuto: false, choice: null });
+function toVideoTime({ word, start, end }) {
+  return { word, start: start + state.soundStart, end: end + state.soundStart };
+}
+
+// Combines what was heard, the word list and the marks made by hand into one list for the transcript.
+// Earlier choices are kept, because this runs again for every new part and every change of the word list.
+function updateItems() {
+  const earlier = new Map(state.items.map((item) => [getKey(item), item]));
+  let items = state.words.map((word) => ({ ...word, isAuto: false }));
+
+  findCurseHits(items, parseCurseWords(state.curseWords)).forEach((hit) => {
+    items.forEach((item) => {
+      const middle = (item.start + item.end) / 2;
+      item.isAuto ||= middle >= hit.start - 0.001 && middle <= hit.end + 0.001;
+    });
   });
-  applyWordList();
+
+  // Leaves out words that were just removed from the list, until the new search is done.
+  const phrases = new Set(getSpokenPhrases());
+  state.hits.filter((hit) => phrases.has(hit.word)).forEach((hit) => {
+    const covered = items.filter((item) => item.start < hit.end && item.end > hit.start);
+    const heard = covered.map((item) => normalizeWord(item.word)).join("");
+    const wanted = hit.word.split(" ").map(normalizeWord).join("");
+    if (covered.some((item) => item.isAuto) || (covered.length && heard.includes(wanted))) {
+      covered.forEach((item) => {
+        item.isAuto = true;
+      });
+      return;
+    }
+
+    // The transcript has something else here, like "kunt". Show the word that was found in the sound.
+    const ending = covered[covered.length - 1]?.word.match(/[.,!?;:]+$/)?.[0] || "";
+    items = items.filter((item) => !covered.includes(item));
+    items.push({ word: hit.word + ending, start: hit.start, end: hit.end, isAuto: true });
+  });
+
+  state.items = [...items, ...state.items.filter((item) => item.isMark)]
+    .sort((a, b) => a.start - b.start)
+    .map((item) => {
+      if (item.isMark) {
+        return item;
+      }
+      const { id, choice, startShift, endShift } = earlier.get(getKey(item)) || { id: state.nextId++, choice: null };
+      return { ...item, id, choice, startShift, endShift, isMark: false };
+    });
   renderWords();
 }
 
-function applyWordList() {
-  const words = state.items.filter((item) => !item.isMark);
-  const hits = findCurseHits(words, parseCurseWords(state.curseWords));
-  words.forEach((item) => {
-    const middle = (item.start + item.end) / 2;
-    item.isAuto = hits.some((hit) => middle >= hit.start - 0.001 && middle <= hit.end + 0.001);
-  });
+function getKey(item) {
+  return item.isMark ? `mark ${item.id}` : `${item.start.toFixed(2)} ${item.end.toFixed(2)}`;
+}
+
+// The words and phrases to look for in the sound itself. Disguised spellings only matter in text.
+function getSpokenPhrases() {
+  const phrases = parseCurseWords(state.curseWords)
+    .map((phrase) => phrase.toLowerCase().replace(/-/g, " "))
+    .filter((phrase) => /^[a-z' ]{3,}$/.test(phrase) && /[aeiouy]/.test(phrase));
+  return [...new Set(phrases)];
 }
 
 // ---------- What gets censored ----------
@@ -203,10 +271,9 @@ function isCensored(item) {
 }
 
 function getRange(item) {
-  const padding = item.isMark ? 0 : PADDING;
   const limit = video.duration || Infinity;
-  const start = Math.max(0, item.start - padding + (item.startShift || 0));
-  const end = Math.min(limit, item.end + padding + (item.endShift || 0));
+  const start = Math.max(0, item.start - (item.isMark ? 0 : PADDING_BEFORE) + (item.startShift || 0));
+  const end = Math.min(limit, item.end + (item.isMark ? 0 : PADDING_AFTER) + (item.endShift || 0));
   return { start, end: Math.max(start + NUDGE, end) };
 }
 
@@ -807,8 +874,8 @@ function bindEvents() {
     if (dialog.returnValue === "save") {
       state.curseWords = $("wordListInput").value;
       writeSetting("curseWords", state.curseWords);
-      applyWordList();
-      refresh();
+      updateItems();
+      state.worker?.postMessage({ type: "search", phrases: getSpokenPhrases() });
     }
   });
 

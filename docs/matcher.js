@@ -8,7 +8,12 @@ const DEFAULT_CURSE_WORDS = [
   "bastards, crap, dick, dicks, dickhead, dick head, piss, pissed, pissing, prick, pricks, slut",
   "sluts, whore, whores, cunt, cunts, motherfucker, mother fucker, motherfucking, mother fucking, mf",
   "cock, cocks, pussy, pussies, twat, twats, arse, arsehole, arse hole, wanker, bollocks, hell",
+  "motherfuckers, clusterfuck, shithead, shithole, dipshit, horseshit, jackass, smartass, badass, asshat",
+  "douche, douchebag, wank, tits, faggot, faggots, nigger, niggers, nigga, niggas, retard, retarded",
 ].join(", ");
+
+// Curse words that make any longer word a curse word too, like "clusterfuck".
+const STEMS = ["fuck", "shit", "bitch"];
 
 // Finds curse words in a list of timestamped words. Used by app.js and by the tests.
 
@@ -25,8 +30,10 @@ function findCurseHits(words, curseWords) {
   }));
   const hits = [];
 
+  const stems = STEMS.filter((stem) => patterns.some((pattern) => pattern.normalized === stem));
+
   for (let index = 0; index < normalizedWords.length; index += 1) {
-    const starred = matchStarredWord(normalizedWords, index);
+    const starred = matchStarredWord(normalizedWords, index) || matchStem(normalizedWords[index], stems);
     if (starred) {
       hits.push(starred);
     }
@@ -48,6 +55,20 @@ function findCurseHits(words, curseWords) {
   }
 
   return dedupeCurseHits(hits);
+}
+
+function matchStem(word, stems) {
+  if (!stems.some((stem) => word.normalized.includes(stem))) {
+    return null;
+  }
+
+  return {
+    word: word.word.replace(/^[\s"“]+|[\s.,;:!?"”]+$/g, ""),
+    normalized: word.normalized,
+    start: roundSeconds(word.start),
+    end: roundSeconds(word.end),
+    tokenCount: 1,
+  };
 }
 
 // Speech recognition sometimes hides a curse word itself, as "f***" or as "f" followed by "***".

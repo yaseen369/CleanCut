@@ -62,6 +62,13 @@ export async function exportVideo({ file, ranges, beep, signal, onProgress }) {
   };
 }
 
+// Seconds between the start of the video and the start of its sound.
+export async function getSoundStart(file) {
+  const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
+  const track = await input.getPrimaryAudioTrack();
+  return track ? Math.max(0, await track.getFirstTimestamp()) : 0;
+}
+
 function coverSample(sample, ranges, beep) {
   const { numberOfChannels, numberOfFrames, sampleRate, timestamp } = sample;
   const end = timestamp + numberOfFrames / sampleRate;
