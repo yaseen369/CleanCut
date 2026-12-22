@@ -42,7 +42,7 @@ The first transcription loads about 150 MB (the speech engine and model). The br
 
 - English speech only.
 - It can miss words, and the transcript can contain misspellings, especially when several people talk at once or with strong accents. Check the result before you publish a video.
-- In a test with 64 real recordings (7.5 minutes, 79 swear words) it found 71 of them. The earlier version, based on Whisper base, found 65.
+- In a test with 64 real recordings (7.5 minutes, 79 swear words) it found 72 of them. The earlier version, based on Whisper base, found 65.
 - Speed depends on the device. Very large videos may not fit in the browser's memory.
 - Saving needs a browser with WebCodecs audio support, such as a current Chrome, Edge or Firefox.
 
