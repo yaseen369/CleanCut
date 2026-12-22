@@ -482,6 +482,15 @@ async function transcribeVideo() {
   updateControls();
   setStatus("Transcribing video", "recording");
 
+  const limitMessage = await checkUploadLimits();
+  if (limitMessage) {
+    setStatus("Video is over the limit", "idle");
+    elements.transcribeStatus.textContent = limitMessage;
+    state.isTranscribing = false;
+    updateControls();
+    return;
+  }
+
   const formData = new FormData();
   formData.append("video", state.videoFile, state.videoFile.name);
   formData.append("curseWords", elements.curseWords.value);
@@ -517,6 +526,26 @@ async function transcribeVideo() {
     state.isTranscribing = false;
     updateControls();
   }
+}
+
+// Checks the server's limits first, so visitors don't wait for an upload that will be refused.
+async function checkUploadLimits() {
+  try {
+    const response = await fetch("/api/health");
+    const { maxUploadBytes, maxVideoSeconds } = await response.json();
+
+    if (maxUploadBytes && state.videoFile.size > maxUploadBytes) {
+      return `Videos can be up to ${Math.floor(maxUploadBytes / 1024 / 1024)} MB.`;
+    }
+
+    if (maxVideoSeconds && elements.video.duration > maxVideoSeconds + 1) {
+      return `Videos can be up to ${maxVideoSeconds} seconds long.`;
+    }
+  } catch {
+    // The server checks the limits again after the upload.
+  }
+
+  return "";
 }
 
 function renderCurseHits() {

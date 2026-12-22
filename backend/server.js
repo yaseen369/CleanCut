@@ -8,6 +8,8 @@ const express = require("express");
 const ffmpegPath = require("ffmpeg-static");
 const multer = require("multer");
 
+const { createLimits } = require("./limits");
+
 const projectRoot = path.resolve(__dirname, "..");
 const frontendRoot = path.join(projectRoot, "frontend");
 
@@ -27,12 +29,31 @@ const uploadRoot = path.join(tmpRoot, "uploads");
 
 fs.mkdirSync(uploadRoot, { recursive: true });
 
+// Hosting platforms set NODE_ENV=production. Public limits apply only there, unless set in the environment.
+const isProduction = process.env.NODE_ENV === "production";
+const maxUploadBytes = readLimit("MAX_UPLOAD_BYTES", 100 * 1024 * 1024, 1024 * 1024 * 1024);
+const maxVideoSeconds = readLimit("MAX_VIDEO_SECONDS", 180, Infinity);
+const limits = createLimits({
+  maxConcurrent: readLimit("MAX_CONCURRENT_JOBS", 1, Infinity),
+  requestsPerHour: readLimit("REQUESTS_PER_HOUR", 5, Infinity),
+  dailyAudioSeconds: readLimit("DAILY_AUDIO_SECONDS", 1800, Infinity),
+});
+const ffmpegTimeoutMs = 5 * 60 * 1000;
+const huggingFaceTimeoutMs = 2 * 60 * 1000;
+const audioBytesPerSecond = 64000 / 8;
+
 const upload = multer({
   dest: uploadRoot,
   limits: {
-    fileSize: Number(process.env.MAX_UPLOAD_BYTES || 1024 * 1024 * 1024),
+    fileSize: maxUploadBytes,
+    files: 1,
+    fields: 5,
+    fieldSize: 20 * 1024,
   },
 });
+
+app.disable("x-powered-by");
+app.set("trust proxy", Number(process.env.TRUST_PROXY_HOPS || 0));
 
 app.use(express.static(frontendRoot));
 
@@ -46,18 +67,38 @@ app.get("/api/health", (req, res) => {
     hasHuggingFaceKey: Boolean(hfToken),
     huggingFaceKeyFormat: getHuggingFaceKeyFormat(hfToken),
     hasFfmpeg: Boolean(ffmpegPath),
+    maxUploadBytes,
+    maxVideoSeconds: Number.isFinite(maxVideoSeconds) ? maxVideoSeconds : null,
   });
 });
 
-app.post("/api/transcribe", upload.single("video"), async (req, res) => {
+// Runs before the upload is read, so refused visitors cannot fill the disk.
+function limitUsage(req, res, next) {
+  const entry = limits.enter(req.ip);
+  if (!entry.ok) {
+    res.set("Connection", "close");
+    res.status(entry.status).json({ error: entry.error });
+    return;
+  }
+
+  req.releaseSlot = once(limits.leave);
+  next();
+}
+
+app.post("/api/transcribe", limitUsage, upload.single("video"), async (req, res) => {
   const keyValidation = validateHuggingFaceKey();
   if (!keyValidation.ok) {
+    console.error(keyValidation.message);
     await cleanupUpload(req.file);
-    res.status(500).json({ error: keyValidation.message });
+    req.releaseSlot();
+    res.status(500).json({
+      error: isProduction ? "Transcription is not set up on this server yet." : keyValidation.message,
+    });
     return;
   }
 
   if (!req.file) {
+    req.releaseSlot();
     res.status(400).json({ error: "Upload a video file first." });
     return;
   }
@@ -68,11 +109,21 @@ app.post("/api/transcribe", upload.single("video"), async (req, res) => {
 
   try {
     await fsp.mkdir(workDir, { recursive: true });
-    const inputPath = path.join(workDir, sanitizeFileName(req.file.originalname || "video"));
+    const inputPath = path.join(workDir, "input");
     await fsp.rename(req.file.path, inputPath);
 
     const chunks = await createAudioChunks(inputPath, workDir);
-    const transcription = await transcribeChunks(chunks);
+    const audioSeconds = await measureAudioSeconds(chunks);
+    if (audioSeconds > maxVideoSeconds + 1) {
+      throw new PublicError(400, `Videos can be up to ${formatLimit(maxVideoSeconds)} long.`);
+    }
+
+    const reservation = limits.reserveAudio(audioSeconds);
+    if (!reservation.ok) {
+      throw new PublicError(reservation.status, reservation.error);
+    }
+
+    const transcription = await transcribeChunks(chunks, () => res.destroyed);
     const curseHits = findCurseHits(transcription.words, curseWords);
 
     res.json({
@@ -86,16 +137,24 @@ app.post("/api/transcribe", upload.single("video"), async (req, res) => {
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({
+    res.status(error.status || 500).json({
       error: getPublicErrorMessage(error),
     });
   } finally {
     await safeRemove(workDir);
     await cleanupUpload(req.file);
+    req.releaseSlot();
   }
 });
 
 app.use((error, req, res, next) => {
+  req.releaseSlot?.();
+
+  if (error.code === "LIMIT_FILE_SIZE") {
+    res.status(413).json({ error: `Videos can be up to ${Math.floor(maxUploadBytes / 1024 / 1024)} MB.` });
+    return;
+  }
+
   if (error instanceof multer.MulterError) {
     res.status(400).json({ error: error.message });
     return;
@@ -130,10 +189,18 @@ if (process.env.NODE_ENV !== "test") {
 
 async function createAudioChunks(inputPath, workDir) {
   const chunkPattern = path.join(workDir, "chunk-%03d.mp3");
+  // Uploads are untrusted: accept only real video containers, never playlists that point at other files.
+  const durationLimit = Number.isFinite(maxVideoSeconds) ? ["-t", String(maxVideoSeconds + 5)] : [];
   await runFfmpeg([
+    "-nostdin",
     "-y",
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,ogg,flv,asf,mp3,wav,aac,flac",
     "-i",
     inputPath,
+    ...durationLimit,
     "-vn",
     "-map",
     "0:a:0",
@@ -162,13 +229,19 @@ async function createAudioChunks(inputPath, workDir) {
     }));
 
   if (!chunks.length) {
-    throw new Error("No audio track was found in the uploaded video.");
+    throw new PublicError(400, "No audio track was found in the uploaded video.");
   }
 
   return chunks;
 }
 
-async function transcribeChunks(chunks) {
+// The chunks are constant-bitrate MP3, so their size gives their length.
+async function measureAudioSeconds(chunks) {
+  const stats = await Promise.all(chunks.map((chunk) => fsp.stat(chunk.path)));
+  return stats.reduce((total, stat) => total + stat.size, 0) / audioBytesPerSecond;
+}
+
+async function transcribeChunks(chunks, isCancelled = () => false) {
   const combined = {
     duration: 0,
     language: "",
@@ -179,6 +252,10 @@ async function transcribeChunks(chunks) {
   };
 
   for (const chunk of chunks) {
+    if (isCancelled()) {
+      throw new Error("The visitor left before transcription finished.");
+    }
+
     const result = await transcribeChunkWithHuggingFace(chunk.path);
 
     if (result.timestampPrecision === "segment") {
@@ -249,6 +326,7 @@ async function callHuggingFaceAsr(base64Audio, returnTimestamps) {
   const token = getHuggingFaceToken();
   const response = await fetch(`${huggingFaceApiBase}/${huggingFaceModel}`, {
     method: "POST",
+    signal: AbortSignal.timeout(huggingFaceTimeoutMs),
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
@@ -357,7 +435,23 @@ function getHuggingFaceKeyFormat(key) {
   return "unknown";
 }
 
+class PublicError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 function getPublicErrorMessage(error) {
+  if (error instanceof PublicError) {
+    return error.message;
+  }
+
+  // Visitors get no server details; the full error is in the server log.
+  if (isProduction) {
+    return "The video could not be transcribed. Try another file or come back later.";
+  }
+
   if (/401|unauthorized|invalid token|authorization/i.test(error?.message || "")) {
     return "Hugging Face rejected the API key. Replace HUGGINGFACE_API_KEY in .env with a valid hf_ token that has Inference Providers permission, then restart npm start.";
   }
@@ -538,10 +632,32 @@ function roundSeconds(value) {
   return Math.round(Number(value) * 1000) / 1000;
 }
 
-function sanitizeFileName(value) {
-  const extension = path.extname(value);
-  const baseName = path.basename(value, extension).replace(/[^a-z0-9_-]+/gi, "-") || "video";
-  return `${baseName.slice(0, 80)}${extension || ".mp4"}`;
+function readLimit(name, productionDefault, localDefault) {
+  const raw = process.env[name];
+  if (!raw) {
+    return isProduction ? productionDefault : localDefault;
+  }
+
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a positive number.`);
+  }
+
+  return value;
+}
+
+function formatLimit(seconds) {
+  return seconds % 60 === 0 ? `${seconds / 60} min` : `${seconds} seconds`;
+}
+
+function once(callback) {
+  let called = false;
+  return () => {
+    if (!called) {
+      called = true;
+      callback();
+    }
+  };
 }
 
 function runFfmpeg(args) {
@@ -552,18 +668,25 @@ function runFfmpeg(args) {
     }
 
     const child = spawn(ffmpegPath, args, {
+      timeout: ffmpegTimeoutMs,
+      killSignal: "SIGKILL",
       windowsHide: true,
     });
 
     let stderr = "";
     child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
+      stderr = (stderr + chunk.toString()).slice(-10000);
     });
 
     child.on("error", reject);
     child.on("close", (code) => {
       if (code === 0) {
         resolve();
+        return;
+      }
+
+      if (/matches no streams/i.test(stderr)) {
+        reject(new PublicError(400, "No audio track was found in the uploaded video."));
         return;
       }
 
@@ -591,7 +714,7 @@ async function isCleanCutServer(url) {
 }
 
 function openBrowser(url) {
-  if (process.env.OPEN_BROWSER === "0") {
+  if (isProduction || process.env.OPEN_BROWSER === "0") {
     return;
   }
 

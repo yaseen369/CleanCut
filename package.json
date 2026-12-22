@@ -3,11 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "description": "Local web app for transcribing videos and muting or beeping profanity.",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node backend/server.js",
     "dev": "node backend/server.js",
-    "check": "node --check backend/server.js && node --check frontend/app.js",
-    "test:matcher": "node tests/matcher.test.js"
+    "check": "node --check backend/server.js && node --check backend/limits.js && node --check frontend/app.js",
+    "test": "npm run test:matcher && npm run test:limits",
+    "test:matcher": "node tests/matcher.test.js",
+    "test:limits": "node tests/limits.test.js"
   },
   "dependencies": {
     "dotenv": "^16.4.7",

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: cleancut
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: HUGGINGFACE_API_KEY
+        sync: false # Render asks for the value; it is never stored in this file.
