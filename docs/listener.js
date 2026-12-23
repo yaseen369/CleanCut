@@ -1,8 +1,13 @@
 // Listens to a whole video by sharing its sound among several workers, so more processor cores help.
+//
+// The first pass writes the transcript and finds most words. Two more passes at other speeds then
+// double-check it: a word that is hard to make out at one speed is often clear at another.
+import { judge } from "./judge.js";
 import { levelLoudness } from "./leveler.js";
 import { loadModel } from "./model.js";
 
 const SAMPLE_RATE = 16000;
+const SPEEDS = [1, 1.14, 0.78];
 // Each part also hears a little of its neighbours, so no word is cut in half.
 const PART_SECONDS = 24;
 const OVERLAP_SECONDS = 2;
@@ -12,7 +17,10 @@ export class Listener {
     this.workers = [];
     this.phrases = [];
     this.run = 0;
+    this.passes = [];
+    this.isComplete = false;
     this.showLoading = () => {};
+    this.report = () => {};
   }
 
   // Starts the download. Safe to call early and often: a failed download is tried again.
@@ -24,14 +32,14 @@ export class Listener {
     return this.model;
   }
 
-  // Calls onLoading(fraction), onProgress(fraction) and onHeard(index, { words, hits }) along the way.
-  // onHeard comes again for the same index when the list of phrases changes.
-  async listen(sound, phrases, { onLoading, onProgress, onHeard }) {
+  // Resolves after the first pass. The double-check goes on in the background until onChecked().
+  // onHeard({ words, hits, maybes }) always gets everything known so far, also after a search.
+  async listen(sound, phrases, { onLoading, onProgress, onChecking, onChecked, onHeard }) {
     this.stop();
     const run = this.run;
     this.phrases = phrases;
-    this.onHeard = onHeard;
     this.showLoading = onLoading;
+    this.report = () => onHeard(this.getFindings());
     onLoading(0);
     const model = await this.prepare();
     if (run !== this.run) {
@@ -39,41 +47,78 @@ export class Listener {
     }
 
     onProgress(0);
-    const parts = splitSound(levelLoudness(sound));
-    const total = parts.length;
+    const audio = levelLoudness(sound);
+    const parts = splitSound(audio.length);
+    this.passes = SPEEDS.map(() => parts.map(() => null));
+    this.isComplete = false;
+    const tasks = SPEEDS.flatMap((speed, pass) => parts.map((part) => ({ ...part, pass, speed })));
+    const total = tasks.length - parts.length;
     let finished = 0;
+    let checked = 0;
     let lastError;
 
-    const work = async () => {
-      const worker = this.startWorker();
-      let part;
-      try {
-        await worker.ask({ type: "load", model });
-        while (run === this.run && (part = parts.shift())) {
-          const result = await worker.ask({ type: "listen", part, phrases: this.phrases }, [part.audio.buffer]);
-          if (run !== this.run) {
-            return;
-          }
-          onHeard(part.index, result);
-          part = null;
-          finished += 1;
-          onProgress(finished / total);
-        }
-      } catch (error) {
-        // A device can run out of memory. The workers that are left then share the rest.
-        lastError = error;
-        worker.terminate();
-        this.workers = this.workers.filter((other) => other !== worker);
-      }
-    };
+    await new Promise((resolve, reject) => {
+      const work = async () => {
+        const worker = this.startWorker();
+        let task;
+        try {
+          await worker.ask({ type: "load", model });
+          while (run === this.run && (task = tasks.shift())) {
+            const piece = audio.slice(task.from, task.to);
+            const result = await worker.ask({ type: "listen", task, audio: piece, phrases: this.phrases }, [piece.buffer]);
+            if (run !== this.run) {
+              return;
+            }
 
-    await Promise.all(Array.from({ length: Math.min(countWorkers(), total) }, work));
-    if (run === this.run && finished < total) {
-      throw lastError || new Error("Speech recognition stopped working.");
-    }
-    if (run === this.run) {
-      this.keepOneWorker();
-    }
+            this.passes[task.pass][task.index] = result;
+            if (task.pass) {
+              checked += 1;
+              this.report();
+              if (finished === parts.length) {
+                onChecking(checked / total);
+              }
+            } else {
+              finished += 1;
+              this.report();
+              onProgress(finished / parts.length);
+              if (finished === parts.length) {
+                onChecking(checked / total);
+                resolve();
+              }
+            }
+            task = null;
+          }
+        } catch (error) {
+          // A device can run out of memory. The workers that are left then share the rest.
+          lastError = error;
+          if (task) {
+            tasks.unshift(task);
+          }
+          worker.terminate();
+          this.workers = this.workers.filter((other) => other !== worker);
+        }
+      };
+
+      Promise.all(Array.from({ length: Math.min(countWorkers(), tasks.length) }, work)).then(async () => {
+        if (run !== this.run) {
+          return;
+        }
+        if (finished < parts.length || !parts.length) {
+          reject(lastError || new Error("Speech recognition stopped working."));
+          return;
+        }
+        this.isComplete = checked === total;
+        this.report();
+        onChecked();
+        this.keepOneWorker();
+      });
+    });
+  }
+
+  getFindings() {
+    const words = this.passes[0].flatMap((result) => result?.words || []);
+    const finds = this.passes.map((results) => results.flatMap((result) => result?.hits || []));
+    return { words, ...judge(finds, this.isComplete) };
   }
 
   // Looks for other phrases in everything that was heard so far.
@@ -102,8 +147,11 @@ export class Listener {
         answer.resolve(data.result);
       } else if (data.type === "error") {
         answer.reject(new Error(data.message));
-      } else if (data.type === "found") {
-        data.results.forEach(({ index, hits }) => this.onHeard(index, { hits }));
+      } else if (data.type === "found" && data.results.length) {
+        data.results.forEach(({ pass, index, hits }) => {
+          this.passes[pass][index] = { ...this.passes[pass][index], hits };
+        });
+        this.report();
       }
     };
     worker.onerror = () =>
@@ -132,18 +180,20 @@ export class Listener {
   }
 }
 
-function splitSound(audio) {
+function splitSound(samples) {
   const length = PART_SECONDS * SAMPLE_RATE;
   const overlap = OVERLAP_SECONDS * SAMPLE_RATE;
   const parts = [];
-  for (let start = 0; start < audio.length; start += length) {
+  for (let start = 0; start < samples; start += length) {
     const from = Math.max(0, start - overlap);
     parts.push({
       index: parts.length,
-      audio: audio.slice(from, start + length + overlap),
+      // The samples to listen to, and the seconds whose words count.
+      from,
+      to: Math.min(samples, start + length + overlap),
       offset: from / SAMPLE_RATE,
       start: start / SAMPLE_RATE,
-      end: start + length >= audio.length ? Infinity : (start + length) / SAMPLE_RATE,
+      end: start + length >= samples ? Infinity : (start + length) / SAMPLE_RATE,
     });
   }
   return parts;

@@ -76,7 +76,10 @@
         <section class="transcript" aria-label="Transcript">
           <div class="transcript-head">
             <h2 id="summary" aria-live="polite">Listening</h2>
-            <button class="button quiet" id="wordListButton" type="button">Word list</button>
+            <div class="transcript-tools">
+              <button class="button small" id="checkButton" type="button" hidden></button>
+              <button class="button quiet" id="wordListButton" type="button">Word list</button>
+            </div>
           </div>
           <div class="progress" id="progress">
             <progress id="progressBar" max="1"></progress>

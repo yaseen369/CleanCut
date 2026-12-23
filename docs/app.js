@@ -16,12 +16,13 @@ const state = {
   fileUrl: "",
   // Everything that can be censored: transcript words, and moments marked by hand (isMark).
   // Each has: id, word, start, end, isAuto, choice (true, false or null for "follow the word list").
+  // An item that may be a swear word also has: maybe, the find from `maybes` that it belongs to.
   items: [],
-  // What the speech model reported: the words it wrote down, and listed words it found in the sound.
-  // It listens to the video in parts, which can finish in any order.
-  parts: [],
+  // What the speech model reported: the words it wrote down, the listed words it found in the sound,
+  // and the listed words it only suspects.
   words: [],
   hits: [],
+  maybes: [],
   ranges: [],
   selectedId: null,
   nextId: 1,
@@ -34,6 +35,10 @@ const state = {
   listener: null,
   job: 0,
   isListening: false,
+  // After listening, the video is checked again in the background. It can be edited meanwhile.
+  isChecking: false,
+  // How many words were found by the time the video was saved, if that was before the check ended.
+  savedCount: null,
   save: null,
   stopAt: null,
   audio: null,
@@ -62,9 +67,10 @@ function openFile(file) {
   state.file = file;
   state.fileUrl = URL.createObjectURL(file);
   state.items = [];
-  state.parts = [];
   state.words = [];
   state.hits = [];
+  state.maybes = [];
+  state.savedCount = null;
   state.selectedId = null;
   state.stopAt = null;
 
@@ -118,7 +124,7 @@ async function listen(file) {
     state.soundStart = soundStart;
     await runListener(audio, job);
     if (job === state.job) {
-      finishListening(state.words.length ? "" : "No speech was found in this video.");
+      finishListening();
     }
   } catch (error) {
     if (job === state.job) {
@@ -128,18 +134,32 @@ async function listen(file) {
   }
 }
 
-function finishListening(message) {
+function finishListening(message = state.words.length ? "" : "No speech was found in this video.") {
   state.isListening = false;
+  if (state.isChecking) {
+    refresh();
+    return;
+  }
   $("progress").hidden = !message;
   $("progressBar").hidden = true;
   $("progressText").textContent = message;
   refresh();
 }
 
+function finishChecking() {
+  state.isChecking = false;
+  finishListening();
+  const missed = state.savedCount === null ? 0 : countFound() - state.savedCount;
+  if (missed > 0) {
+    showToast(`${missed} more ${missed === 1 ? "word was" : "words were"} found after you saved. Save the video again.`);
+  }
+}
+
 function stopListening() {
   state.job += 1;
-  if (state.isListening) {
+  if (state.isListening || state.isChecking) {
     state.isListening = false;
+    state.isChecking = false;
     state.listener?.then((listener) => listener.stop());
   }
 }
@@ -218,12 +238,15 @@ async function runListener(audio, job) {
       showProgress(`Getting speech recognition ready, ${percent(fraction)}`, fraction),
     ),
     onProgress: whileCurrent((fraction) => showProgress(`Listening for swear words, ${percent(fraction)}`, fraction)),
-    onHeard: whileCurrent((index, { words, hits }) => {
-      const part = (state.parts[index] ||= {});
-      part.words = words?.map(toVideoTime) || part.words;
-      part.hits = hits.map(toVideoTime);
-      state.words = state.parts.flatMap((heard) => heard.words);
-      state.hits = state.parts.flatMap((heard) => heard.hits);
+    onChecking: whileCurrent((fraction) => {
+      state.isChecking = true;
+      showProgress(`Double-checking, ${percent(fraction)}. You can already edit.`, fraction);
+    }),
+    onChecked: whileCurrent(finishChecking),
+    onHeard: whileCurrent(({ words, hits, maybes }) => {
+      state.words = words.map(toVideoTime);
+      state.hits = hits.map(toVideoTime);
+      state.maybes = maybes.map(toVideoTime);
       updateItems();
     }),
   });
@@ -249,11 +272,7 @@ function updateItems() {
   // Leaves out words that were just removed from the list, until the new search is done.
   const phrases = new Set(getSpokenPhrases());
   state.hits.filter((hit) => phrases.has(hit.word)).forEach((hit) => {
-    // The two sources can be a moment apart, so touching a neighbouring word isn't enough.
-    const covered = items.filter((item) => {
-      const shared = Math.min(item.end, hit.end) - Math.max(item.start, hit.start);
-      return shared > 0 && shared >= Math.min(item.end - item.start, hit.end - hit.start) / 2 - 0.001;
-    });
+    const covered = getCovered(items, hit);
     const heard = covered.map((item) => normalizeWord(item.word)).join("");
     const wanted = hit.word.split(" ").map(normalizeWord).join("");
     if (covered.some((item) => item.isAuto) || (covered.length && heard.includes(wanted))) {
@@ -266,7 +285,21 @@ function updateItems() {
     // The transcript has something else here, like "kunt". Show the word that was found in the sound.
     const ending = covered[covered.length - 1]?.word.match(/[.,!?;:]+$/)?.[0] || "";
     items = items.filter((item) => !covered.includes(item));
-    items.push({ word: hit.word + ending, start: hit.start, end: hit.end, isAuto: true });
+    items.push({ word: hit.word + ending, start: hit.start, end: hit.end, isAuto: true, replaced: covered });
+  });
+
+  // Only a question, so the transcript keeps its own words where it has any.
+  state.maybes.filter((maybe) => phrases.has(maybe.word)).forEach((maybe) => {
+    const covered = getCovered(items, maybe);
+    if (covered.some((item) => item.isAuto || item.maybe)) {
+      return;
+    }
+    covered.forEach((item) => {
+      item.maybe = maybe;
+    });
+    if (!covered.length) {
+      items.push({ ...maybe, word: `${maybe.word}?`, isAuto: false, maybe });
+    }
   });
 
   state.items = [...items, ...state.items.filter((item) => item.isMark)]
@@ -275,10 +308,22 @@ function updateItems() {
       if (item.isMark) {
         return item;
       }
-      const { id, choice, startShift, endShift } = earlier.get(getKey(item)) || { id: state.nextId++, choice: null };
-      return { ...item, id, choice, startShift, endShift, isMark: false };
+      const { replaced = [], ...rest } = item;
+      const { id, choice, startShift, endShift } = [item, ...replaced]
+        .map((old) => earlier.get(getKey(old)))
+        .find(Boolean) || { id: state.nextId++, choice: null };
+      return { ...rest, id, choice, startShift, endShift, isMark: false };
     });
   renderWords();
+}
+
+// The items that were said at the same time as something found in the sound.
+// The two sources can be a moment apart, so touching a neighbouring word isn't enough.
+function getCovered(items, found) {
+  return items.filter((item) => {
+    const shared = Math.min(item.end, found.end) - Math.max(item.start, found.start);
+    return shared > 0 && shared >= Math.min(item.end - item.start, found.end - found.start) / 2 - 0.001;
+  });
 }
 
 function getKey(item) {
@@ -297,6 +342,37 @@ function getSpokenPhrases() {
 
 function isCensored(item) {
   return item.choice ?? item.isAuto;
+}
+
+function countFound() {
+  return state.items.filter((item) => item.isAuto).length;
+}
+
+// Whether it may be a swear word and nobody has decided yet.
+function isOpenQuestion(item) {
+  return Boolean(item.maybe) && item.choice === null;
+}
+
+// The first item of every open question. One question can span several words.
+function getOpenQuestions() {
+  const open = state.items.filter(isOpenQuestion);
+  return open.filter((item, index) => item.maybe !== open[index - 1]?.maybe);
+}
+
+// Goes to the next open question after the selected word, or else to the first one, and plays it.
+function showNextQuestion() {
+  const questions = getOpenQuestions();
+  const after = getSelected()?.start ?? -1;
+  const next = questions.find((item) => item.start > after) || questions[0];
+  select(next, { scroll: true });
+  if (next) {
+    playItem(next);
+  }
+}
+
+function playItem(item) {
+  const { start, end } = getRange(item);
+  play(Math.max(0, start - 1), end + 0.8);
 }
 
 function getRange(item) {
@@ -422,7 +498,11 @@ function refresh() {
     }
     element.classList.toggle("censored", covered);
     element.classList.toggle("selected", item.id === state.selectedId);
-    element.setAttribute("aria-label", covered ? `${bareWord(item)}, censored` : item.word);
+    element.classList.toggle("maybe", isOpenQuestion(item));
+    element.setAttribute(
+      "aria-label",
+      covered ? `${bareWord(item)}, censored` : isOpenQuestion(item) ? `${bareWord(item)}, to check` : item.word,
+    );
     // One tab stop for the whole transcript; arrow keys move between words.
     element.tabIndex = item === focusStop ? 0 : -1;
   });
@@ -433,6 +513,9 @@ function refresh() {
   const count = censored.length;
   const total = `${count} ${count === 1 ? "word" : "words"} censored`;
   $("summary").textContent = state.isListening ? (count ? `${total} so far` : "Finding swear words") : count ? total : "Nothing to censor";
+  const questions = getOpenQuestions().length;
+  $("checkButton").hidden = !questions || state.isListening;
+  $("checkButton").textContent = `${questions} to check`;
   $("saveButton").disabled = state.isListening || !count || Boolean(state.save);
   $("wordListButton").disabled = Boolean(state.save);
   updateSound();
@@ -477,15 +560,22 @@ function renderInspector() {
   }
 
   const covered = isCensored(item);
+  const isQuestion = isOpenQuestion(item);
   const title = document.createElement("p");
   title.className = "inspector-title";
-  title.textContent = item.isMark ? "Marked by hand" : `“${bareWord(item)}”`;
+  title.textContent = item.isMark
+    ? "Marked by hand"
+    : isQuestion
+      ? `Is this “${item.maybe.word}”?`
+      : `“${bareWord(item)}”`;
 
   const actions = document.createElement("div");
   actions.className = "inspector-actions";
   actions.append(createAction("listen", "Listen"));
   if (item.isMark) {
     actions.append(createAction("remove", "Remove"));
+  } else if (isQuestion) {
+    actions.append(createAction("yes", "Yes, censor"), createAction("no", "No"));
   } else {
     actions.append(createAction("toggle", covered ? "Don't censor" : "Censor"));
     const others = getSameWords(item).filter((other) => isCensored(other) !== covered);
@@ -539,8 +629,12 @@ function handleInspectorAction(action) {
   }
 
   if (action === "listen") {
-    const { start, end } = getRange(item);
-    play(Math.max(0, start - 1), end + 0.8);
+    playItem(item);
+  } else if (action === "yes" || action === "no") {
+    setCensored(state.items.filter((other) => other.maybe === item.maybe), action === "yes");
+    if (getOpenQuestions().length) {
+      showNextQuestion();
+    }
   } else if (action === "toggle") {
     setCensored([item], !isCensored(item));
   } else if (action === "all") {
@@ -704,6 +798,7 @@ async function saveVideo() {
   const controller = new AbortController();
   const saveLabel = [...$("saveButton").childNodes];
   state.save = controller;
+  state.savedCount = state.isChecking ? countFound() : null;
   video.pause();
   showSaving(0);
   refresh();
@@ -872,8 +967,8 @@ function bindEvents() {
     if (!item) {
       return;
     }
-    // A plain word is censored right away. A censored word opens its options instead.
-    if (!isCensored(item) && !state.save) {
+    // A plain word is censored right away. A censored word or an open question shows its options instead.
+    if (!isCensored(item) && !isOpenQuestion(item) && !state.save) {
       item.choice = true;
     }
     if (video.paused) {
@@ -908,6 +1003,7 @@ function bindEvents() {
   $("cancelSaveButton").addEventListener("click", () => state.save?.abort());
 
   const dialog = $("wordListDialog");
+  $("checkButton").addEventListener("click", showNextQuestion);
   $("wordListButton").addEventListener("click", () => {
     $("wordListInput").value = state.curseWords;
     dialog.returnValue = "";

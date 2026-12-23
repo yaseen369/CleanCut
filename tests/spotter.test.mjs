@@ -33,7 +33,7 @@ assert.deepStrictEqual(spotter.readWords(unsure).map(({ word }) => word), ["ship
 assert.deepStrictEqual(find(unsure, "shit"), [["shit", 1, 2]]);
 
 // "ship" that sounds nothing like the curse word.
-assert.deepStrictEqual(find(hear({ "▁sh": 0 }, { ip: 0, it: -12 }, gap), "shit"), []);
+assert.deepStrictEqual(find(hear({ "▁sh": 0 }, { ip: 0, it: -14 }, gap), "shit"), []);
 
 // Part of a longer word, a normal ending, and the next word.
 assert.deepStrictEqual(find(hear({ "▁ass": 0 }, { ist: 0 }, gap), "ass"), []);

@@ -13,6 +13,7 @@ Open **[yaseen369.github.io/CleanCut](https://yaseen369.github.io/CleanCut/)** a
 ## Features
 
 - Finds swear words by itself as soon as you open a video. It searches the sound itself, so it also catches words that the transcript misspells
+- Double-checks the video at two other speeds in the background while you already edit, and asks you about the few words it isn't sure of
 - The transcript is the editor: click a word to censor it, click a censored word to hear it, adjust its timing or leave it in
 - Covers words with a beep or silence, and lets you compare with the original sound
 - Marks any other moment by hand
@@ -34,8 +35,9 @@ Open **[yaseen369.github.io/CleanCut](https://yaseen369.github.io/CleanCut/)** a
 1. The browser decodes the video's sound to 16 kHz mono audio.
 2. The loudness is evened out, so quiet speech next to loud parts is heard too. Several background workers then share the audio in overlapping parts. For every 0.08 seconds, the speech model says how likely each piece of a word is.
 3. A small second network turns this into the transcript. The worker also checks how well every word on the profanity list fits the sound, so a swear word is found even where the transcript has another spelling. You can change the list on the page.
-4. During playback the page checks the current time against the matches and mutes the audio or plays a beep.
-5. Saving copies the picture into a new file and encodes the sound again with the matches covered.
+4. The workers then listen to everything twice more, once faster and once slower, because a word that is hard to make out at one speed is often clear at another. Clear finds are covered. Uncertain ones become a question.
+5. During playback the page checks the current time against the matches and mutes the audio or plays a beep.
+6. Saving copies the picture into a new file and encodes the sound again with the matches covered.
 
 The first transcription loads about 150 MB (the speech engine and model). The browser then keeps the model for next time.
 
@@ -45,7 +47,8 @@ The worker count depends on the device: up to three on computers with at least 4
 
 - English speech only.
 - It can miss words, and the transcript can contain misspellings, especially when several people talk at once or with strong accents. Check the result before you publish a video.
-- In a test with 64 real recordings (7.5 minutes, 79 swear words) it found 72 of them. The earlier version, based on Whisper base, found 65.
+- No speech recognition finds every word. In a test with 2,268 short recordings in many accents, it covered 95% of 962 swear words, also in recordings where they are hard to hear. In 64 clips from online videos it covered 70 of 73. The limits in `judge.js` were tuned on the first set.
+- It sometimes covers a word that sounds similar, such as the name "Cox". Click the word to leave it in.
 - Speed depends on the device. Very large videos may not fit in the browser's memory.
 - Saving needs a browser with WebCodecs audio support, such as a current Chrome, Edge or Firefox.
 
@@ -62,10 +65,12 @@ docs/               The whole website (GitHub Pages serves this folder)
   features.js       Prepares the sound for the speech model
   writer.js         Writes the transcript from what the model heard
   spotter.js        Finds curse words in the sound
+  speed.js          Makes the sound faster or slower for the double-check
+  judge.js          Decides which finds count and which become a question
   exporter.js       Writes the clean video
   models/, vendor/  Bundled speech model and libraries
 serve.js            Small local web server
-tests/              matcher.test.js, spotter.test.mjs, leveler.test.mjs, writer.test.mjs
+tests/              matcher.test.js, spotter.test.mjs, leveler.test.mjs, writer.test.mjs, judge.test.mjs
 ```
 
 ## Run it locally

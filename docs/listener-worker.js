@@ -3,6 +3,7 @@
 // Answers "load", "listen", "hand over" and "take over" with "answer" or "error", and "search" with "found".
 import * as ort from "./vendor/onnxruntime.js";
 import { BANDS, getFeatures } from "./features.js";
+import { changeSpeed } from "./speed.js";
 import { Spotter } from "./spotter.js";
 import { Writer } from "./writer.js";
 
@@ -24,7 +25,7 @@ self.onmessage = async ({ data }) => {
     const compiled = compile(data.phrases);
     self.postMessage({
       type: "found",
-      results: parts.map((part) => ({ index: part.index, hits: findHits(part, compiled) })),
+      results: parts.map((part) => ({ pass: part.pass, index: part.index, hits: findHits(part, compiled) })),
     });
     return;
   }
@@ -48,8 +49,8 @@ async function load({ model }) {
   return {};
 }
 
-async function listen({ part, phrases }) {
-  const { features, frames } = getFeatures(part.audio);
+async function listen({ task, audio, phrases }) {
+  const { features, frames } = getFeatures(changeSpeed(audio, task.speed));
   const [signal, length] = session.inputNames;
   const results = await session.run({
     [signal]: new ort.Tensor("float32", features, [1, BANDS, frames]),
@@ -57,17 +58,17 @@ async function listen({ part, phrases }) {
   });
   const [chances, hearing] = session.outputNames.map((name) => results[name]);
   const heard = spotter.prepare(chances.data, chances.dims[1]);
-  const words = fillGaps(await writer.write(hearing.data, hearing.dims[1]), spotter.readWords(heard));
+  const part = { ...task, heard };
+  parts.push(part);
+  const result = { hits: findHits(part, compile(phrases)) };
 
-  const { index, offset, start, end } = part;
-  const kept = { index, offset, start, end, heard };
-  parts.push(kept);
-  return {
-    result: {
-      words: words.map((word) => toSeconds(word, part)).filter((word) => isInside(word, part)),
-      hits: findHits(kept, compile(phrases)),
-    },
-  };
+  // Only the first pass writes the transcript.
+  if (!task.pass) {
+    result.words = fillGaps(await writer.write(hearing.data, hearing.dims[1]), spotter.readWords(heard))
+      .map((word) => toSeconds(word, part))
+      .filter((word) => isInside(word, part));
+  }
+  return { result };
 }
 
 function handOver() {
@@ -89,7 +90,7 @@ function fillGaps(words, noticed) {
 }
 
 function compile(phrases) {
-  return phrases.map((phrase) => spotter.compile(phrase)).filter(({ arcs }) => arcs.length);
+  return phrases.flatMap((phrase) => spotter.compileAll(phrase));
 }
 
 function findHits(part, compiled) {
@@ -99,8 +100,9 @@ function findHits(part, compiled) {
     .filter((hit) => isInside(hit, part));
 }
 
-function toSeconds({ word, first, last }, { offset }) {
-  return { word, start: offset + first * FRAME_SECONDS, end: offset + (last + 1) * FRAME_SECONDS };
+function toSeconds({ word, first, last, score }, { offset, speed }) {
+  const seconds = FRAME_SECONDS * speed;
+  return { word, start: offset + first * seconds, end: offset + (last + 1) * seconds, score };
 }
 
 // Neighbouring parts both hear the overlap. Each word belongs to the part that holds its middle.

@@ -467,6 +467,12 @@ video {
   padding: 14px 12px 10px 24px;
 }
 
+.transcript-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 h2 {
   font-size: 20px;
   font-weight: 700;
@@ -540,6 +546,12 @@ progress {
   text-decoration: underline;
   text-decoration-thickness: 3px;
   text-underline-offset: 5px;
+}
+
+/* May be a swear word: a question for the person, not a decision. */
+.word.maybe {
+  border-bottom: 2px dashed var(--text-soft);
+  border-radius: 4px 4px 0 0;
 }
 
 .word.censored {

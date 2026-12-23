@@ -10,10 +10,15 @@ const SPACE = "▁";
 // "e" and "se" are for "ass" and "arse", which the model sometimes mixes into "assse".
 const ENDINGS = new Set(["s", "es", "ed", "in", "ing", "ings", "'s", "e", "se"]);
 
-// Hits must score at least this. Chosen on recordings of real speech with and without swearing.
-const THRESHOLD = -5;
+// Finds below this are noise. What to do with the others is up to judge.js.
+const THRESHOLD = -12;
 // Very short words that start with a vowel, like "ass", hide inside many ordinary words.
 const SHORT_THRESHOLD = -0.5;
+
+// The model sometimes writes a word the way it sounds. Such a spelling also fits other words, like
+// the name "Hoare", so it has to fit the sound better.
+const SPELLING_PENALTY = 2;
+const SOUND_SPELLINGS = { whore: ["hore", "hoor", "haore"] };
 
 export class Spotter {
   constructor(tokens) {
@@ -42,6 +47,13 @@ export class Spotter {
       }
     }
     return { phrase, length: text.length, arcs };
+  }
+
+  // The same for a phrase and the other ways the model may write it.
+  compileAll(phrase) {
+    return [phrase, ...(SOUND_SPELLINGS[phrase.toLowerCase()] || [])]
+      .map((spelling, index) => ({ ...this.compile(spelling), phrase, penalty: index ? SPELLING_PENALTY : 0 }))
+      .filter(({ arcs }) => arcs.length);
   }
 
   // logits holds `frames` rows of one log probability per token.
@@ -119,7 +131,11 @@ export class Spotter {
     return keepBest(
       phrases.flatMap((phrase) => {
         const threshold = /^[aeiou]\S{0,4}$/i.test(phrase.phrase) ? SHORT_THRESHOLD : THRESHOLD;
-        return this.find(heard, phrase, threshold).map((hit) => ({ ...hit, word: phrase.phrase }));
+        return this.find(heard, phrase, threshold).map((hit) => ({
+          ...hit,
+          word: phrase.phrase,
+          score: hit.score - (phrase.penalty || 0),
+        }));
       }),
     );
   }
