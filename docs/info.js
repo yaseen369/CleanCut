@@ -4,10 +4,15 @@
   const REPO = "https://github.com/yaseen369/CleanCut";
   const PORTFOLIO = "https://yaseen369.github.io";
   const EMAIL = "yassin.freelance.eng@gmail.com";
+  const WHATSAPP = "905488665458"; // international form, no + or spaces, as wa.me wants it
   const ext = (href, text) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
 
   globalThis.CLEANCUT_INFO = {
     REPO,
+    EMAIL,
+    WHATSAPP,
+    send: { email: "Open email", whatsapp: "Open WhatsApp" },
+    topic: { Problem: "A problem", Complaint: "A complaint", Idea: "An idea", Question: "A question" },
     tabs: { help: "Help", faq: "FAQ", about: "About", contact: "Contact", privacy: "Privacy", terms: "Terms" },
     help: `
       <h1>How to use CleanCut</h1>
@@ -46,10 +51,15 @@
     contact: `
       <h1>Contact and feedback</h1>
       <p class="info-lead">Found a problem, have a complaint, or an idea to make CleanCut better? We read every message.</p>
-      <h2>Email</h2>
-      <p>Write to <a href="mailto:${EMAIL}">${EMAIL}</a>. Email is private, so it's the best way for a complaint or anything personal.</p>
-      <h2>Or send it on GitHub</h2>
+      <h2>Write to us</h2>
+      <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> or message us on WhatsApp at ${ext("https://wa.me/" + WHATSAPP, "+90 548 866 5458")}. Both are private, so they suit a complaint or anything personal.</p>
+      <h2>Or use this form</h2>
       <form class="info-form" id="feedbackForm">
+        <fieldset class="send-via">
+          <legend>Send it by</legend>
+          <label><input type="radio" name="fbVia" value="email" checked> Email</label>
+          <label><input type="radio" name="fbVia" value="whatsapp"> WhatsApp</label>
+        </fieldset>
         <label for="fbType">What is it about?</label>
         <select id="fbType">
           <option value="Problem">Something doesn't work</option>
@@ -59,9 +69,9 @@
         </select>
         <label for="fbText">Your message</label>
         <textarea id="fbText" rows="5" maxlength="3000" placeholder="Tell us what happened, or what you'd like."></textarea>
-        <p class="info-note">This opens a new page on GitHub with your message filled in. You need a free GitHub account to send it, and GitHub posts are public, so please don't include personal details.</p>
+        <p class="info-note">This opens your email app or WhatsApp with your message ready, and you press send there. Nothing goes through CleanCut.</p>
         <p class="info-error" id="fbErr" role="alert" hidden>Please write a few words first.</p>
-        <button type="submit" class="button primary">Send on GitHub</button>
+        <button type="submit" class="button primary" id="fbSend">Open email</button>
       </form>`,
     privacy: `
       <h1>Your privacy</h1>
@@ -75,6 +85,7 @@
       </ul>
       <h2>Who else is involved</h2>
       <p>CleanCut is hosted on GitHub Pages. Like any website host, GitHub can see your IP address and which files are loaded. Its privacy statement applies to that.</p>
+      <p>When you contact us by email or WhatsApp, your message goes from your own email or WhatsApp account, and that service's own privacy rules apply. We use it only to answer you.</p>
       <h2>Delete what CleanCut saved</h2>
       <p>This removes the speech model and your word list from this browser. The model downloads again next time you open a video.</p>
       <button type="button" class="button" id="wipeButton">Delete saved data</button>

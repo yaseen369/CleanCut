@@ -877,12 +877,32 @@ function showInfo(page, historyMode) {
     }),
   );
   $("infoBody").innerHTML = info[name]; // our own fixed texts from info.js
-  if (name === "contact") $("feedbackForm").addEventListener("submit", sendFeedback);
+  if (name === "contact") {
+    $("feedbackForm").addEventListener("submit", sendFeedback);
+    $("feedbackForm").addEventListener("change", () => {
+      $("fbSend").textContent = globalThis.CLEANCUT_INFO.send[feedbackVia()];
+    });
+  }
   if (name === "privacy") $("wipeButton").addEventListener("click", wipeSaved);
   window.scrollTo(0, 0);
 }
 
 // Feedback and complaints open a public GitHub issue with the message filled in.
+// The contact form opens the visitor's own email app or WhatsApp with the message ready.
+function feedbackVia() {
+  return document.querySelector('input[name="fbVia"]:checked')?.value === "whatsapp" ? "whatsapp" : "email";
+}
+
+function feedbackUrl(via, type, text) {
+  const info = globalThis.CLEANCUT_INFO;
+  const topic = info.topic[type] || type;
+  if (via === "whatsapp") {
+    return `https://wa.me/${info.WHATSAPP}?text=${encodeURIComponent(`CleanCut: ${topic}\n\n${text}`)}`;
+  }
+  // encodeURIComponent, not URLSearchParams: mail apps don't read "+" as a space.
+  return `mailto:${info.EMAIL}?subject=${encodeURIComponent(`CleanCut: ${topic}`)}&body=${encodeURIComponent(text)}`;
+}
+
 function sendFeedback(event) {
   event.preventDefault();
   const text = $("fbText").value.trim();
@@ -891,10 +911,10 @@ function sendFeedback(event) {
     $("fbText").focus();
     return;
   }
-  const type = $("fbType").value;
-  const title = `[${type}] ${text.replace(/\s+/g, " ").slice(0, 70)}`;
-  const body = `${text}\n\n---\nSent from CleanCut on a ${navigator.userAgent.includes("Mobile") ? "phone" : "computer"}.`;
-  window.open(`${globalThis.CLEANCUT_INFO.REPO}/issues/new?${new URLSearchParams({ title, body })}`, "_blank", "noopener");
+  const via = feedbackVia();
+  const url = feedbackUrl(via, $("fbType").value, text);
+  if (via === "whatsapp") window.open(url, "_blank", "noopener");
+  else window.location.href = url; // opens the mail app and leaves this page as it is
 }
 
 async function wipeSaved() {
