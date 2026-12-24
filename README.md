@@ -21,6 +21,7 @@ Open **[yaseen369.github.io/CleanCut](https://yaseen369.github.io/CleanCut/)** a
 - Uses your own word list if you want one
 - Lets you go back to the start page and return without losing your work
 - Works on phones, with the keyboard, and in light and dark mode
+- Help, FAQ, About, Contact, Privacy and Terms pages, with a way to send feedback
 
 ## Tech stack
 

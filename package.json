@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node serve.js",
-    "check": "node --check serve.js && node --check docs/app.js && node --check docs/exporter.js && node --check docs/matcher.js && node --check docs/features.js && node --check docs/leveler.js && node --check docs/spotter.js && node --check docs/judge.js && node --check docs/speed.js && node --check docs/writer.js && node --check docs/model.js && node --check docs/listener.js && node --check docs/listener-worker.js",
+    "check": "node --check serve.js && node --check docs/app.js && node --check docs/info.js && node --check docs/exporter.js && node --check docs/matcher.js && node --check docs/features.js && node --check docs/leveler.js && node --check docs/spotter.js && node --check docs/judge.js && node --check docs/speed.js && node --check docs/writer.js && node --check docs/model.js && node --check docs/listener.js && node --check docs/listener-worker.js",
     "test": "node tests/matcher.test.js && node tests/spotter.test.mjs && node tests/leveler.test.mjs && node tests/writer.test.mjs && node tests/judge.test.mjs"
   }
 }

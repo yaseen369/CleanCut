@@ -12,6 +12,7 @@
     <link rel="preload" href="vendor/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css" />
     <script src="matcher.js" defer></script>
+    <script src="info.js" defer></script>
     <script src="app.js" defer></script>
   </head>
   <body data-view="start">
@@ -30,10 +31,30 @@
         </div>
         <p class="start-error" id="startError" role="alert"></p>
       </div>
-      <p class="fine-print">
-        Your video stays on this device. Works with English speech. The first video needs a 150&nbsp;MB download.
-      </p>
+      <div class="start-foot">
+        <p class="fine-print">
+          Your video stays on this device. Works with English speech. The first video needs a 150&nbsp;MB download.
+        </p>
+        <nav class="info-links" aria-label="Help and information">
+          <button type="button" data-info="help">Help</button>
+          <button type="button" data-info="faq">FAQ</button>
+          <button type="button" data-info="about">About</button>
+          <button type="button" data-info="contact">Contact</button>
+          <button type="button" data-info="privacy">Privacy</button>
+          <button type="button" data-info="terms">Terms</button>
+        </nav>
+      </div>
     </main>
+
+    <div class="info" id="infoView">
+      <header class="bar">
+        <button class="wordmark" id="infoBackButton" type="button" title="Go back"><span aria-hidden="true">←</span> Back</button>
+      </header>
+      <main class="info-main">
+        <nav class="info-tabs" id="infoTabs" aria-label="Help and information"></nav>
+        <article class="info-body" id="infoBody"></article>
+      </main>
+    </div>
 
     <div class="editor" id="editorView">
       <header class="bar">

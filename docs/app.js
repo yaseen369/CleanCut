@@ -853,6 +853,83 @@ function formatTime(seconds, decimals = 0) {
   return `${minutes}:${rest.padStart(decimals ? 3 + decimals : 2, "0")}`;
 }
 
+// ---------- Help, FAQ, About, Contact, Privacy and Terms ----------
+
+const INFO_PAGES = ["help", "faq", "about", "contact", "privacy", "terms"];
+
+function showInfo(page, historyMode) {
+  const info = globalThis.CLEANCUT_INFO;
+  if (!info) return;
+  const name = INFO_PAGES.includes(page) ? page : "help";
+  video.pause();
+  document.body.dataset.view = "info";
+  if (historyMode === "push") history.pushState(`info:${name}`, "");
+  if (historyMode === "replace") history.replaceState(`info:${name}`, "");
+  $("infoTabs").replaceChildren(
+    ...INFO_PAGES.map((p) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "info-tab";
+      tab.dataset.page = p;
+      tab.textContent = info.tabs[p];
+      if (p === name) tab.setAttribute("aria-current", "page");
+      return tab;
+    }),
+  );
+  $("infoBody").innerHTML = info[name]; // our own fixed texts from info.js
+  if (name === "contact") $("feedbackForm").addEventListener("submit", sendFeedback);
+  if (name === "privacy") $("wipeButton").addEventListener("click", wipeSaved);
+  window.scrollTo(0, 0);
+}
+
+// Feedback and complaints open a public GitHub issue with the message filled in.
+function sendFeedback(event) {
+  event.preventDefault();
+  const text = $("fbText").value.trim();
+  $("fbErr").hidden = text.length >= 3;
+  if (text.length < 3) {
+    $("fbText").focus();
+    return;
+  }
+  const type = $("fbType").value;
+  const title = `[${type}] ${text.replace(/\s+/g, " ").slice(0, 70)}`;
+  const body = `${text}\n\n---\nSent from CleanCut on a ${navigator.userAgent.includes("Mobile") ? "phone" : "computer"}.`;
+  window.open(`${globalThis.CLEANCUT_INFO.REPO}/issues/new?${new URLSearchParams({ title, body })}`, "_blank", "noopener");
+}
+
+async function wipeSaved() {
+  const button = $("wipeButton");
+  if (button.dataset.armed !== "yes") {
+    button.dataset.armed = "yes";
+    button.textContent = "Press again to delete";
+    setTimeout(() => {
+      if (button.isConnected) {
+        button.dataset.armed = "";
+        button.textContent = "Delete saved data";
+      }
+    }, 4000);
+    return;
+  }
+  try {
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith("cleancut."))
+      .forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Storage is blocked, so nothing was saved there.
+  }
+  try {
+    const names = (await globalThis.caches?.keys()) || [];
+    await Promise.all(names.filter((name) => name.startsWith("cleancut")).map((name) => caches.delete(name)));
+  } catch {
+    // No cache storage in this browser.
+  }
+  state.curseWords = DEFAULT_CURSE_WORDS;
+  button.dataset.armed = "";
+  button.textContent = "Deleted";
+  button.disabled = true;
+  showToast("CleanCut's saved data was deleted from this browser.");
+}
+
 function percent(fraction) {
   return `${Math.round(fraction * 100)}%`;
 }
@@ -881,13 +958,28 @@ function bindEvents() {
     warmUp();
   });
   $("homeButton").addEventListener("click", () => history.back());
-  $("returnButton").addEventListener("click", () => history.forward());
+  // Opening a help page drops the browser's Forward step, so return to the video directly.
+  $("returnButton").addEventListener("click", () => {
+    if (state.file) showEditor();
+  });
   window.addEventListener("popstate", ({ state: view }) => {
     if (view === "editor" && state.file) {
       showEditor();
+    } else if (typeof view === "string" && view.startsWith("info:")) {
+      showInfo(view.slice(5), "none");
     } else {
       showStart();
     }
+  });
+  $("infoBackButton").addEventListener("click", () => {
+    if (history.state && String(history.state).startsWith("info:") && history.length > 1) history.back();
+    else showStart();
+  });
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-info]");
+    if (link) showInfo(link.dataset.info, "push");
+    const tab = event.target.closest(".info-tab");
+    if (tab) showInfo(tab.dataset.page, "replace");
   });
   $("openButton").addEventListener("click", () => $("fileInput").click());
   $("fileInput").addEventListener("change", ({ target }) => {
