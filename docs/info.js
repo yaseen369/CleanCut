@@ -51,9 +51,7 @@
     contact: `
       <h1>Contact and feedback</h1>
       <p class="info-lead">Found a problem, have a complaint, or an idea to make CleanCut better? We read every message.</p>
-      <h2>Write to us</h2>
-      <p>Email <a href="mailto:${EMAIL}">${EMAIL}</a> or message us on WhatsApp at ${ext("https://wa.me/" + WHATSAPP, "+90 548 866 5458")}. Both are private, so they suit a complaint or anything personal.</p>
-      <h2>Or use this form</h2>
+      <p>Write your message below and pick Email or WhatsApp. Both are private, so they suit a complaint or anything personal.</p>
       <form class="info-form" id="feedbackForm">
         <fieldset class="send-via">
           <legend>Send it by</legend>
